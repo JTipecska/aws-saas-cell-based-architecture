@@ -12,7 +12,7 @@
     "watch": "tsc -w",
     "test": "jest",
     "cdk": "cdk",
-    "postinstall": "node ../../../../scripts/patch-bundled-dependencies.js"
+    "postinstall": "node scripts/patch-bundled-dependencies.js"
   },
   "devDependencies": {
     "@types/jest": "^30.0.0",

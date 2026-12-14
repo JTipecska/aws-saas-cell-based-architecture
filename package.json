@@ -13,7 +13,7 @@
     "test": "jest",
     "test:python": "${PYTHON:-python3} -m unittest discover -s test -p '*_test.py' -v",
     "cdk": "cdk",
-    "postinstall": "node scripts/patch-bundled-dependencies.js"
+    "postinstall": "node lib/application-plane/cell-app-plane/cdk/scripts/patch-bundled-dependencies.js"
   },
   "jest": {
     "passWithNoTests": true,

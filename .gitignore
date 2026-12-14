@@ -388,6 +388,7 @@ cdk.out
 !lib/application-plane/common-components/cell-router/src/edge/*.js
 !scripts/*.js
 !test/*.js
+!lib/application-plane/cell-app-plane/cdk/scripts/*.js
 
 # Runtime state written by the test scripts
 cell_id.txt
