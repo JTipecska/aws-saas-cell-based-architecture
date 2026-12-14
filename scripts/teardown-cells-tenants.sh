@@ -43,7 +43,7 @@ source "$SCRIPT_DIR/lib/deployment-guard.sh"
 source "$SCRIPT_DIR/lib/management-auth.sh"
 
 TABLE=$(aws cloudformation list-stack-resources --stack-name "$MANAGEMENT_STACK_NAME" \
-  --query "StackResourceSummaries[?ResourceType=='AWS::DynamoDB::Table'].PhysicalResourceId | [0]" --output text)
+  --query "StackResourceSummaries[?ResourceType=='AWS::DynamoDB::Table'].PhysicalResourceId" --output text)
 API=$(aws cloudformation describe-stacks --stack-name "$MANAGEMENT_STACK_NAME" \
   --query "Stacks[0].Outputs[?contains(OutputKey,'CellManagementApiEndpoint')].OutputValue | [0]" --output text)
 for value in "$TABLE" "$API"; do

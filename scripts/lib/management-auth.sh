@@ -58,10 +58,11 @@ get_management_id_token() {
   fi
 
   if [[ "$challenge_name" == "SOFTWARE_TOKEN_MFA" ]]; then
-    local session totp_code
+    local session totp_code code_from_env=false
     session=$(jq -r '.Session' <<< "$auth_response")
     if [[ -n "${CELL_ADMIN_TOTP_CODE:-}" ]]; then
       totp_code="$CELL_ADMIN_TOTP_CODE"
+      code_from_env=true
     else
       read -r -p "Enter the authenticator code for ${CELL_ADMIN_USERNAME}: " totp_code < /dev/tty
     fi
@@ -75,8 +76,24 @@ get_management_id_token() {
         --challenge-name SOFTWARE_TOKEN_MFA \
         --session "$session" \
         --challenge-responses "USERNAME=${CELL_ADMIN_USERNAME},SOFTWARE_TOKEN_MFA_CODE=${totp_code}" 2>/dev/null); then
-      echo "The authenticator code was rejected for $CELL_ADMIN_USERNAME" >&2
-      return 1
+      if [[ "$code_from_env" == true ]]; then
+        echo "The authenticator code was rejected for $CELL_ADMIN_USERNAME (codes expire after 30 seconds and cannot be reused)" >&2
+        return 1
+      fi
+      # Cognito rejects a code this user already redeemed in the same 30-second
+      # window. Wait for the next code rather than failing the caller.
+      echo "That code was just used. Waiting for a new authenticator code." >&2
+      sleep $(( 30 - $(date +%s) % 30 + 1 ))
+      read -r -p "Enter the new authenticator code for ${CELL_ADMIN_USERNAME}: " totp_code < /dev/tty
+      if ! auth_response=$(aws cognito-idp admin-respond-to-auth-challenge \
+          --user-pool-id "$user_pool_id" \
+          --client-id "$client_id" \
+          --challenge-name SOFTWARE_TOKEN_MFA \
+          --session "$session" \
+          --challenge-responses "USERNAME=${CELL_ADMIN_USERNAME},SOFTWARE_TOKEN_MFA_CODE=${totp_code}" 2>/dev/null); then
+        echo "The authenticator code was rejected for $CELL_ADMIN_USERNAME" >&2
+        return 1
+      fi
     fi
   elif [[ -n "$challenge_name" ]]; then
     echo "Unsupported Cognito challenge: $challenge_name" >&2
