@@ -1,36 +1,187 @@
 ## Building resilient and scalable SaaS applications with a cell-based architecture
-This workshop delves into the realm of cell-based architecture, an approach that has gained traction in recent years for its ability to enhance the scalability, reliability, and efficiency of SaaS architectures. By deploying the SaaS application into smaller, independent cells, workshop participants will learn how to solve challenges like reducing contention between tenants, supporting a tiering strategy, reducing blast radius, and increasing the overall resilience of their systems. The workshop will provide a hands-on experience, allowing learners to go under the hood of a working SaaS application, and explore various aspects of a cell-based architecture, including provisioning, configuration, observability, routing, and sharding of cells.
 
-The AWS workshop can be found at the following location:
+This repository is the code for the AWS workshop
+[Building resilient and scalable SaaS applications with a cell-based architecture](https://catalog.us-east-1.prod.workshops.aws/workshops/44d6042c-1ff7-43c2-9343-cff46c43e165/en-US).
+It deploys a multi-tenant SaaS application into independent cells and shows
+how to provision, route to, observe and deploy those cells.
 
-[Building resilient and scalable SaaS applications with a cell-based architecture](https://catalog.us-east-1.prod.workshops.aws/workshops/44d6042c-1ff7-43c2-9343-cff46c43e165/en-US)
+This is sample code. Read [What is production-oriented and what is a sample](#what-is-production-oriented-and-what-is-a-sample)
+before reusing any part of it, and review it against your own security and
+availability requirements.
 
-Whilst intended to be used primarily for the workshop, the code can be used independently to explore and interact with the various components of a cell-based architecture:
+For background on the pattern, see the AWS Well-Architected whitepaper
+[Reducing the Scope of Impact with Cell-Based Architecture](https://docs.aws.amazon.com/wellarchitected/latest/reducing-scope-of-impact-with-cell-based-architecture/reducing-scope-of-impact-with-cell-based-architecture.html).
 
-1. To deploy the solution, use the included deployment script to package and deploy:
+## Architecture
 
-`sh ./scripts/deploy.sh`
+| Component | Stack | Role |
+|---|---|---|
+| Cell router | `CellRouter` | Routes each request to its tenant's cell, and rejects it at the edge if the tenant is not routed or the token is invalid. |
+| Cell management system | `CellManagementSystem` | Administrator API to create cells, place tenants, and activate or deactivate their routing. |
+| Cell provisioning system | `CellProvisioningSystem` | Step Functions and CodeBuild workflows that deploy cells and tenants in waves. |
+| Observability | `CommonObservability` | Dashboards and alarms across cells. |
+| Bridge | `Bridge` | Source bucket and shared configuration for the provisioning pipeline. |
+| Cell application plane | `Cell-<cellId>`, `Cell-<cellId>-Tenant-<tenantId>` | The sample product service that runs in each cell. |
 
-2. Run the below script to create a new cell. Here 'freetier' is the name of cell, 'S' is cellSize (allowed values are S,M,L) and '1' is the WaveNumber for the cell deployment.
+### Cell router
 
-`sh ./scripts/test_createcell.sh freetier S 1`
+The router is a CloudFront distribution with two functions.
 
-3. Run the below script to create a new tenant within the cell. Here 'o2345v9' is the cell id (from previous step), 'tenant1' is tenant name and 'test@test.com' is the email for the tenant admin, that is provisioned in Cognito as part of this and 'free' denotes tenant tiers.
+1. A **CloudFront Function** (viewer request) reads `custom:tenantId` from
+   the bearer token. It looks up the tenant's routing record in CloudFront
+   KeyValueStore and returns `401` if there is no record. It does not trust
+   the token yet. It only selects a candidate route and passes it on in an
+   internal header, overwriting any value the viewer sent.
+2. A **Lambda@Edge function** (origin request) verifies the token's RS256
+   signature against the cell's Cognito user pool. It checks issuer,
+   audience, `token_use=id`, expiry, and that the tenant in the token matches
+   the routing record. Then it sets the cell's API Gateway endpoint as the
+   origin. Only Regional API Gateway hosts in the cell's own Region are
+   accepted as origins.
 
-`sh ./scripts/test_createtenant.sh o2345v9 tenant1 test@test.com free`
+Each tenant's routing record in KeyValueStore is a JSON object:
 
-4. Run the below script to activate the tenant. Here 'o2345v9' is the cell id (from create cell step), 'mhmuy9t2p' is tenant id (from create tenant step).
+```json
+{"cellUrl": "https://abcde12345.execute-api.us-east-1.amazonaws.com/prod/",
+ "userPoolId": "us-east-1_AbCdEf123", "appClientId": "...", "region": "us-east-1"}
+```
 
-`sh ./scripts/test_activatetenant.sh o2345v9 mhmuy9t2p`
+Records written by older versions of this repository were plain URLs. Those
+tenants get `401` until you activate them again with `scripts/test_activatetenant.sh`.
 
-5. Run the below script to add and get products for the tenant. Pass the cell id and tenant id. The below will script will use the cell router to route to the correct cell endpoint.
+Caching is disabled (TTL 0), and only `Content-Type`, `tenantid` and the
+routing header are forwarded to the origin. Optional context values
+`routerCertificateArn` and `routerDomainNames` (set them together) put the
+router on your own domain.
 
-`sh ./scripts/test_product.sh o2345v9 mhmuy9t2p`
+### Cell management system
 
-6. (Optional) If you make any changes to the docker image then run below command to re-upload the app plane source. This will trigger the deployment pipeline.
+- The API is a Regional API Gateway. A Lambda token authorizer validates a
+  Cognito ID token (signature, issuer, audience, `token_use`). It also
+  requires membership in the `cell-administrators` group, and returns an
+  explicit Deny otherwise.
+- The administrator user pool requires TOTP MFA and a 14-character password.
+  Self sign-up is off. Deletion protection is on and the pool is retained on
+  stack deletion.
+- Request bodies and query parameters are validated by API Gateway. CORS is
+  off unless you set the `corsAllowedOrigins` context to a list of exact
+  origins. Wildcards are rejected.
+- Tenant activation checks the IDs and the cell's metadata. It never moves a
+  tenant that is already routed to a different cell. To move a tenant,
+  deactivate it, migrate its data, then activate it in the new cell.
+- The management table has deletion protection and point-in-time recovery.
+  Log groups are retained, and Lambdas do not log tokens or request bodies.
 
-`sh ./scripts/package-app-plane.sh`
+## What is production-oriented and what is a sample
 
+| Area | Status |
+|---|---|
+| Cell router (CloudFront Function, Lambda@Edge, KeyValueStore) | Production-oriented. Fails closed on any missing or invalid input. |
+| Cell management API, authorizer and administrator identity | Production-oriented. |
+| Deployment scripts and account guard | Production-oriented for a single test or sandbox account. |
+| Cell application plane (ECS service, ALB/NLB, Aurora, product service) | **Sample.** Shows how a cell works. Not hardened. |
+| Tenant provisioning and the sample tenant users | **Sample.** |
+| Workshop lab solutions in `Solution/` | **Sample.** Drop-in answers for the labs. |
+
+Known limitations of the sample application plane, to fix before you run
+anything like it in production:
+
+- Each cell uses two Availability Zones and a single Aurora writer. Use three
+  AZs and a Multi-AZ Aurora cluster, and test zonal failover.
+- The load balancers inside the cell listen on HTTP. Use TLS end to end.
+- The tenant ECS task uses one role as both its task role and execution role.
+  Split them so the application cannot use image-pull or logging permissions.
+- The sample product service decodes the tenant ID from the token without
+  verifying it again, and relies on the cell's API Gateway authorizer for
+  verification.
+
+## Prerequisites
+
+- An AWS account you can deploy to without affecting anything else. Use a
+  sandbox or test account.
+- Node.js 22 or later, the AWS CLI v2, `jq`, `zip`, `openssl`, and Python 3.13
+  with `pip`. If your default `python3` is older, set `LAMBDA_BUNDLING_PYTHON`
+  to a Python 3.13 interpreter. Otherwise CDK falls back to Docker to bundle
+  the Lambda functions.
+
+## Deploy
+
+Every script that changes the account first confirms the target:
+
+```bash
+export EXPECTED_ACCOUNT=111122223333   # the account you intend to change
+export EXPECTED_REGION=us-east-1
+export CONFIRM_ACCOUNT=111122223333    # repeat it to confirm
+export AWS_REGION=us-east-1
+```
+
+The guard stops if the current credentials belong to another account or
+Region, or if the caller ARN looks like a production role. Deployments stop
+for approval of any IAM or security group broadening.
+
+1. Deploy the solution:
+
+   `bash ./scripts/deploy.sh`
+
+2. Create a management administrator and enrol an authenticator app. You are
+   asked for a password and shown a TOTP secret once:
+
+   `CELL_ADMIN_USERNAME=admin bash ./scripts/setup-management-admin.sh`
+
+   The other scripts sign in as this user. Set `CELL_ADMIN_USERNAME`. They
+   prompt for the password and authenticator code, or read
+   `CELL_ADMIN_PASSWORD` and `CELL_ADMIN_TOTP_CODE`.
+
+3. Create a cell. `freetier` is the cell name, `S` the size (`S`, `M` or `L`)
+   and `1` the deployment wave. The script waits until the cell is available
+   and writes its ID to `cell_id.txt`:
+
+   `bash ./scripts/test_createcell.sh freetier S 1`
+
+4. Create a tenant in the cell. Use an email address you control. Cognito
+   sends the tenant admin's temporary password there. The tenant ID is written
+   to `tenant_id.txt`:
+
+   `bash ./scripts/test_createtenant.sh <cellId> tenant1 you@example.com free`
+
+5. Activate the tenant. This writes its routing record to the cell router:
+
+   `bash ./scripts/test_activatetenant.sh <cellId> <tenantId>`
+
+6. (Sample application) Add and list products through the cell router as the
+   tenant's admin user. The script sets a new random password on that user:
+
+   `bash ./scripts/test_product.sh <cellId> <tenantId>`
+
+7. (Optional) After changing the sample application plane, upload it again.
+   This starts the cell deployment pipeline, which updates every cell in waves:
+
+   `bash ./scripts/package-app-plane.sh`
+
+`install.sh` runs steps 1 to 5 in order. It needs `CELL_ADMIN_USERNAME` and
+`TENANT_EMAIL`.
+
+## Clean up
+
+Remove tenants and cells before the control-plane stacks. The teardown script
+deactivates each tenant's routing, deletes its stack and metadata, then
+deletes the cell:
+
+```bash
+bash ./scripts/teardown-cells-tenants.sh "<cellId>:<tenantId> <tenantId>" "<cellId2>:"
+```
+
+Then delete the remaining stacks with `npx cdk destroy`. The management user
+pool, management table and log groups are retained by design. Delete them
+yourself when you no longer need them. You must turn off deletion protection
+first.
+
+## Tests
+
+```bash
+npm test                                  # Jest: router functions and stack assertions
+PYTHON=python3.13 npm run test:python     # Python: authorizer and tenant routing Lambdas
+```
 
 ## Security
 
@@ -39,4 +190,3 @@ See [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications) for more inform
 ## License
 
 This library is licensed under the MIT-0 License. See the LICENSE file.
-

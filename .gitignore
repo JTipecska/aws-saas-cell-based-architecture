@@ -375,12 +375,23 @@ $RECYCLE.BIN/
 
 ### CDK-specific ignores ###
 *.swp
-package-lock.json
+# Lockfiles are committed: deploy.sh runs `npm ci`, and audits must run
+# against the exact dependency tree that is deployed.
 yarn.lock
 .cdk.staging
 cdk.out
 *.d.ts
+# TypeScript compiles to .js next to the sources, so .js is ignored...
 *.js
+# ...except hand-written JavaScript: router functions, scripts and tests.
+!lib/application-plane/common-components/cell-router/src/functions/*.js
+!lib/application-plane/common-components/cell-router/src/edge/*.js
+!scripts/*.js
+!test/*.js
+
+# Runtime state written by the test scripts
+cell_id.txt
+tenant_id.txt
 lib/application-plane/cell-app-plane/cdk/stack_outputs.json
 lib/application-plane/cell-app-plane/cdk/tenant_stack_outputs.json
 lib/application-plane/cell-app-plane.zip

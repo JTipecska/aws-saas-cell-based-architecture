@@ -8,8 +8,11 @@ export class IdentityProvider extends Construct {
   constructor(scope: Construct, id: string, props?: StackProps) {
     super(scope, id);
 
+    // The cell router trusts custom:tenantId in this pool's ID tokens to pick a
+    // cell and tenant. Users are created by the tenant provisioning workflow
+    // only, and the tenant ID can only be set when the user is created.
     const tenantUserPool = new aws_cognito.UserPool(this, 'TenantUserPool', {
-      selfSignUpEnabled: true,
+      selfSignUpEnabled: false,
       userVerification: {
         emailSubject: 'Verify your email',
         emailBody: 'Thanks for signing up! Your verification code is {####}',
@@ -32,7 +35,7 @@ export class IdentityProvider extends Construct {
       },
       userPoolName: 'tenant-user-pool',
       customAttributes: {
-        tenantId: new aws_cognito.StringAttribute({ mutable: true }),
+        tenantId: new aws_cognito.StringAttribute({ mutable: false, minLen: 1, maxLen: 64 }),
         role: new aws_cognito.StringAttribute({ mutable: true }),
       },
     });
@@ -59,7 +62,7 @@ export class IdentityProvider extends Construct {
         ],
         flows: {
           authorizationCodeGrant: true,
-          implicitCodeGrant: true,
+          implicitCodeGrant: false,
         },
       },
     }); 

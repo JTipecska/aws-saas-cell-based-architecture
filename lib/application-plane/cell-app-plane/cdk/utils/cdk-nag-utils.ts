@@ -1,9 +1,9 @@
-import { NagSuppressions } from 'cdk-nag'
+import { Validations } from 'aws-cdk-lib'
 
 export class CdkNagUtils {
 
   static suppressCDKNag(context: any): void {
-    NagSuppressions.addStackSuppressions(context, [
+    const acknowledgements: { id: string; reason: string }[] = [
       {
         id: 'AwsSolutions-VPC7',
         reason: 'VPC Flow logs unnecessary for current implementation, relying on access log from API Gateway.'
@@ -92,6 +92,7 @@ export class CdkNagUtils {
         id: 'AwsSolutions-ECS2',
         reason: 'For this solution, statically defined environment variables are sufficient.'
       }
-    ]);
+    ];
+    acknowledgements.forEach((ack) => Validations.of(context).acknowledge(ack));
   }
 }

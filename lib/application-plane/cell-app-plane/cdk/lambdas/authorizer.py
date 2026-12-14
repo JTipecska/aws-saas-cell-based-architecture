@@ -36,11 +36,10 @@ def handler(event, context):
         logger.error('Unauthorized')
         raise Exception('Unauthorized')
     else:
-        logger.info(response)
         principal_id = response["sub"]
         user_name = response["cognito:username"]
         tenant_id = response["custom:tenantId"]
-        user_role = response["custom:role"]        
+        user_role = response.get("custom:role", "")
     
     tmp = event['methodArn'].split(':')
     api_gateway_arn_tmp = tmp[5].split('/')
@@ -271,7 +270,13 @@ def __validateCognitoJWT(token, app_client_id, keys):
             public_key,
             algorithms=['RS256'],
             audience=app_client_id,
+            issuer='https://cognito-idp.{}.amazonaws.com/{}'.format(
+                region, idp_details['details']['userPoolId']),
+            options={'require': ['exp', 'iss', 'aud', 'sub', 'token_use']},
         )
+        if claims.get('token_use') != 'id' or not isinstance(claims.get('custom:tenantId'), str):
+            logger.info('Token is not a tenant ID token')
+            return False
     except jwt.ExpiredSignatureError:
         logger.info('Token is expired')
         return False
@@ -285,6 +290,4 @@ def __validateCognitoJWT(token, app_client_id, keys):
         logger.info('Token validation failed')
         return False
     logger.info('Signature successfully verified')
-    # now we can use the claims
-    logger.info(claims)
     return claims

@@ -10,7 +10,7 @@ logger.setLevel(logging.INFO)
 
 def handler(event, context):
      
-    logger.info('Received event: %s', event)
+    logger.info('Received event %s', event.get('source') or event.get('detail-type'))
 
     # Send a message to EventBridge
     cell_management_bus = os.environ.get('CELL_MANAGEMENT_BUS')
@@ -33,7 +33,7 @@ def handler(event, context):
 
         eventBridge_message.update({'Detail': json.dumps(detail)})
 
-        logger.info('EventBridge Message Generated: %s', eventBridge_message)
+        logger.debug('EventBridge Message Generated: %s', eventBridge_message)
 
         eventbridge_response = eventbridge_client.put_events(
             Entries=[
@@ -73,7 +73,7 @@ def handler(event, context):
 
         eventBridge_message.update({'Detail': json.dumps(detail)})
 
-        logger.info('EventBridge Message Generated: %s', eventBridge_message)
+        logger.debug('EventBridge Message Generated: %s', eventBridge_message)
 
         eventbridge_response = eventbridge_client.put_events(
             Entries=[

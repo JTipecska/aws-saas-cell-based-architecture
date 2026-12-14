@@ -57,16 +57,39 @@
               "StackName.$": "$.stack.cellStackName"
             },
             "Resource": "arn:aws:states:::aws-sdk:cloudformation:describeStacks",
+            "Retry": [
+              {
+                "ErrorEquals": [
+                  "CloudFormation.CloudFormationException"
+                ],
+                "IntervalSeconds": 2,
+                "MaxAttempts": 3,
+                "BackoffRate": 2,
+                "JitterStrategy": "FULL"
+              }
+            ],
             "Catch": [
               {
                 "ErrorEquals": [
                   "States.TaskFailed"
                 ],
-                "Next": "DeployCellCDK",
-                "ResultPath": "$.TaskResult"
+                "Next": "Is the stack missing?",
+                "ResultPath": "$.DescribeStackError"
               }
             ],
             "ResultPath": "$.TaskResult"
+          },
+          "Is the stack missing?": {
+            "Comment": "Only a 'does not exist' error means the cell stack is missing. Any other error (access denied, throttling after retries) fails the deployment instead of deploying a new stack.",
+            "Type": "Choice",
+            "Choices": [
+              {
+                "Variable": "$.DescribeStackError.Cause",
+                "StringMatches": "*does not exist*",
+                "Next": "DeployCellCDK"
+              }
+            ],
+            "Default": "Deployment Failed"
           },
           "Can we update Stack?": {
             "Type": "Choice",

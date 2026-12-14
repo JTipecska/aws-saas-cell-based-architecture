@@ -1,9 +1,9 @@
-import { NagSuppressions } from 'cdk-nag'
+import { Validations } from 'aws-cdk-lib'
 
 export class CdkNagUtils {
 
   static suppressCDKNag(context: any): void {
-    NagSuppressions.addStackSuppressions(context, [
+    const acknowledgements: { id: string; reason: string }[] = [
       {
         id: 'AwsSolutions-COG4',
         reason: 'Cognito user pool authorizer unnecessary; Custom request authorizer is being used.'
@@ -20,6 +20,7 @@ export class CdkNagUtils {
         id: 'AwsSolutions-L1',
         reason: 'Ignoring, for stability of workshop'
       }
-    ]);
+    ];
+    acknowledgements.forEach((ack) => Validations.of(context).acknowledge(ack));
   }
 }

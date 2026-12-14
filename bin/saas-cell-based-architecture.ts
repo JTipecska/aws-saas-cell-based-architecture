@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { AwsSolutionsChecks } from 'cdk-nag'
-import { Aspects, App, Environment } from 'aws-cdk-lib';
+import { App, Validations } from 'aws-cdk-lib';
 import { CellManagementSystem } from '../lib/saas-management/cell-management-system/cell-management-system-stack';
 import { CommonCellRouter } from '../lib/application-plane/common-components/cell-router/common-cell-router-stack';
 import { CellProvisioningSystem } from '../lib/saas-management/cell-provisioning-system/cell-provisioning-system-stack';
@@ -15,7 +15,7 @@ const app = new App();
  *
  * Comment out this line to unblock deployment
  */
-Aspects.of(app).add(new AwsSolutionsChecks({ verbose: true }))
+Validations.of(app).addPlugins(new AwsSolutionsChecks(app, { verbose: true }))
 
 
 /*

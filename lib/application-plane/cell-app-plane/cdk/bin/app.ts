@@ -1,4 +1,4 @@
-import { Aspects, App } from 'aws-cdk-lib';
+import { App, Validations } from 'aws-cdk-lib';
 import { CellStack } from '../lib/CellStack';
 import { CellTenantStack } from '../lib/CellTenantStack';
 import { AwsSolutionsChecks } from 'cdk-nag'
@@ -6,7 +6,7 @@ import { AwsSolutionsChecks } from 'cdk-nag'
 const app = new App();
 
 // Add the cdk-nag AwsSolutions Pack with extra verbose logging enabled.
-Aspects.of(app).add(new AwsSolutionsChecks({verbose: true}));
+Validations.of(app).addPlugins(new AwsSolutionsChecks(app, { verbose: true }));
 
 // Read environment variables
 const awsAccountId = process.env.AWS_ACCOUNT_ID;

@@ -1,82 +1,82 @@
-#!/bin/bash -e
+#!/bin/bash
+# SAMPLE APPLICATION TEST. Calls the sample product service through the cell
+# router as the tenant's admin user, to show that routing and tenant checks work.
+#
+# It sets a new random password on the tenant admin user (the user is created
+# with a temporary password), so run it only against a test account.
+set -euo pipefail
 
-# Ensure a cell ID, tenant ID and tenant Email are provided
-if [ $# -ge 2 ]; then
-  echo "Usage: $0 <cellId> <tenantId>"  
-else
-  echo "Usage: $0 <cellId> <tenantId>"
+if [[ $# -ne 2 ]]; then
+  echo "Usage: $0 <cellId> <tenantId>" >&2
   exit 1
 fi
 
 CELL_ID=$1
 TENANT_ID=$2
+if [[ ! "$CELL_ID" =~ ^[a-z0-9][a-z0-9-]{0,63}$ || ! "$TENANT_ID" =~ ^[a-z0-9][a-z0-9-]{0,63}$ ]]; then
+  echo "cellId and tenantId must be lowercase letters, digits or hyphens" >&2
+  exit 1
+fi
+
+source "$(dirname "$0")/lib/deployment-guard.sh"
 
 CELL_STACK_NAME="Cell-$CELL_ID"
-
 CELL_ROUTER_STACK="CellRouter"
-
-USER_POOL_ID=$(aws cloudformation describe-stacks --stack-name $CELL_STACK_NAME --query "Stacks[0].Outputs[?ExportName=='CellUserPoolId-$CELL_ID'].OutputValue" | jq -r '.[0]')
-CLIENT_ID=$(aws cloudformation describe-stacks --stack-name $CELL_STACK_NAME --query "Stacks[0].Outputs[?ExportName=='CellAppClientId-$CELL_ID'].OutputValue" | jq -r '.[0]')
-
 USER="tenantadmin-$TENANT_ID"
-PASSWORD="#SaaSCellArchitecutre1234"
 
-echo "CLIENT_ID: ${CLIENT_ID}"
-echo "USER_POOL_ID: ${USER_POOL_ID}"
+stack_output() {
+  aws cloudformation describe-stacks --stack-name "$1" \
+    --query "Stacks[0].Outputs[?$2].OutputValue | [0]" --output text
+}
 
-# required in order to initiate-auth
-UPDATE_AUTH_FLOW=$(aws cognito-idp update-user-pool-client \
-    --user-pool-id "$USER_POOL_ID" \
-    --client-id "$CLIENT_ID" \
-    --explicit-auth-flows USER_PASSWORD_AUTH)
+USER_POOL_ID=$(stack_output "$CELL_STACK_NAME" "ExportName=='CellUserPoolId-$CELL_ID'")
+CLIENT_ID=$(stack_output "$CELL_STACK_NAME" "ExportName=='CellAppClientId-$CELL_ID'")
+# The router distribution is global, so its stack lives in us-east-1.
+ROUTER_ENDPOINT=$(AWS_REGION=us-east-1 stack_output "$CELL_ROUTER_STACK" "contains(OutputKey,'DistributionUrl')")
 
-# remove need for password reset
-UPDATE_PWD=$(aws cognito-idp admin-set-user-password \
-    --user-pool-id "$USER_POOL_ID" \
-    --username "$USER" \
-    --password "$PASSWORD" \
-    --permanent)
+for value in "$USER_POOL_ID" "$CLIENT_ID" "$ROUTER_ENDPOINT"; do
+  if [[ -z "$value" || "$value" == "None" ]]; then
+    echo "Could not read the cell or router stack outputs" >&2
+    exit 1
+  fi
+done
 
-# get credentials for user
-AUTHENTICATION_RESULT=$(aws cognito-idp initiate-auth \
-    --auth-flow USER_PASSWORD_AUTH \
-    --client-id "${CLIENT_ID}" \
-    --auth-parameters "USERNAME=${USER},PASSWORD='${PASSWORD}'" \
-    --query 'AuthenticationResult')
+# A random password that meets the pool policy. It is never printed.
+PASSWORD="Aa1!$(openssl rand -base64 24 | tr -d '\n/+=')"
+aws cognito-idp admin-set-user-password \
+  --user-pool-id "$USER_POOL_ID" \
+  --username "$USER" \
+  --password "$PASSWORD" \
+  --permanent
 
-ID_TOKEN=$(echo "$AUTHENTICATION_RESULT" | jq -r '.IdToken')
-echo "ID_TOKEN: ${ID_TOKEN}"
+# ADMIN_USER_PASSWORD_AUTH is already enabled on the cell client, so the
+# client's auth flows are not changed.
+ID_TOKEN=$(aws cognito-idp admin-initiate-auth \
+  --user-pool-id "$USER_POOL_ID" \
+  --client-id "$CLIENT_ID" \
+  --auth-flow ADMIN_USER_PASSWORD_AUTH \
+  --auth-parameters "USERNAME=${USER},PASSWORD=${PASSWORD}" \
+  --query 'AuthenticationResult.IdToken' --output text)
+unset PASSWORD
 
-ROUTER_ENDPOINT=$(aws cloudformation describe-stacks \
-    --stack-name "$CELL_ROUTER_STACK" \
-    --query "Stacks[0].Outputs[?contains(OutputKey,'DistributionUrl')].OutputValue" \
-    --output text \
-    --region us-east-1)
-echo "ROUTER_ENDPOINT: ${ROUTER_ENDPOINT}"
+if [[ -z "$ID_TOKEN" || "$ID_TOKEN" == "None" ]]; then
+  echo "Authentication failed for $USER" >&2
+  exit 1
+fi
 
-PRODUCT_ID=$RANDOM
-echo $PRODUCT_ID
+DATA=$(jq --null-input --arg productId "$RANDOM" \
+  '{productId: $productId, productName: "test product", productDescription: "test product", productPrice: 20}')
 
-DATA=$(jq --null-input \
-    --arg productId "$PRODUCT_ID" \
-    '{
-        "productId": $productId,
-        "productName": "test product",
-        "productDescription": "test product",
-        "productPrice": 20
-    }'
-)
+echo "POST https://${ROUTER_ENDPOINT}/product/"
+curl --fail-with-body -sS --request POST \
+  --url "https://${ROUTER_ENDPOINT}/product/" \
+  --header "Authorization: Bearer ${ID_TOKEN}" \
+  --header 'content-type: application/json' \
+  --data "$DATA"
+echo
 
-curl --request POST \
-    --url "https://${ROUTER_ENDPOINT}/product/" \
-    --header "Authorization: Bearer ${ID_TOKEN}" \
-    --header 'content-type: application/json' \
-    --data "$DATA"
-
-curl "https://${ROUTER_ENDPOINT}/product/" \
-    --header "Authorization: Bearer ${ID_TOKEN}" \
-    --header 'content-type: application/json'
-
-echo "" # add newline    
-
-             
+echo "GET https://${ROUTER_ENDPOINT}/product/"
+curl --fail-with-body -sS "https://${ROUTER_ENDPOINT}/product/" \
+  --header "Authorization: Bearer ${ID_TOKEN}" \
+  --header 'content-type: application/json'
+echo

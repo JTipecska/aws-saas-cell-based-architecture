@@ -17,14 +17,13 @@ logger.setLevel(logging.INFO)
 def handler(event, context):
      
     # Log the entire event
-    logger.info('Received event: %s', event)
+    logger.info('Received %s %s', event.get('httpMethod'), event.get('resource'))
 
     # Extract the request body
     body = event.get('body')
     if body:
         try:
             data = json.loads(body)
-            logger.info('Request body: %s', data)
 
             # Get cellName and cellSize from the request body
             cell_name = data.get('CellName')
@@ -51,7 +50,7 @@ def handler(event, context):
     response = create_cell(cell_id=generated_cell_id, cell_name=cell_name, cell_size=cell_size, wave_number=wave_number)
 
     # Log the response
-    logger.info('Response: %s', response)
+    logger.info('Response status: %s', response.get('statusCode') if isinstance(response, dict) else None)
 
     return response
 

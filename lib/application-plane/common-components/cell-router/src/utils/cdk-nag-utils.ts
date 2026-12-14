@@ -1,9 +1,9 @@
-import { NagSuppressions } from 'cdk-nag'
+import { Validations } from 'aws-cdk-lib'
 
 export class CdkNagUtils {
 
   static suppressCDKNag(context: any): void {
-    NagSuppressions.addStackSuppressions(context, [
+    const acknowledgements: { id: string; reason: string }[] = [
       {
         id: 'AwsSolutions-COG4',
         reason: 'Cognito user pool authorizer unnecessary; Custom request authorizer is being used.'
@@ -35,7 +35,12 @@ export class CdkNagUtils {
       {
         id: 'AwsSolutions-IAM4',
         reason: 'AWS managed policies acceptable for this solution.'
+      },
+      {
+        id: 'AwsSolutions-L1',
+        reason: 'The Lambda@Edge function uses the latest runtime supported for edge replication. Newer Lambda runtimes may not yet be available to Lambda@Edge.'
       }
-    ]);
+    ];
+    acknowledgements.forEach((ack) => Validations.of(context).acknowledge(ack));
   }
 }

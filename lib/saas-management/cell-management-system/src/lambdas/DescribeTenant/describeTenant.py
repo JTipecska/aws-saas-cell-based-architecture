@@ -13,7 +13,7 @@ logger.setLevel(logging.INFO)
 def handler(event, context):
      
     # Log the entire event
-    logger.info('Received event: %s', event)
+    logger.info('Received %s %s', event.get('httpMethod'), event.get('resource'))
 
     # Extract the request body
     queryParams = event.get('queryStringParameters')
@@ -41,7 +41,7 @@ def handler(event, context):
     }
 
     # Log the response
-    logger.info('Response: %s', response)
+    logger.info('Response status: %s', response.get('statusCode') if isinstance(response, dict) else None)
 
     return response
 

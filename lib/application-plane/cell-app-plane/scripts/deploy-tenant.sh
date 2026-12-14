@@ -1,7 +1,8 @@
 #!/bin/bash
+set -euo pipefail
 
 if [ $# -eq 6 ]; then
-  echo "Deploying stack: $0 $CELL_ID $CELL_SIZE $TENANT_ID $TENANT_EMAIL $TENANT_LISTENER_PRIORITY $PRODUCT_IMAGE_VERSION"  
+  echo "Deploying tenant stack for cell $1, tenant $3"
 else
   echo "Need all six params: $0 <cellId> <cell_size> <tenantId> <tenant Email> <tenant listener priority> <product_image_Version>"
   exit 1
@@ -14,6 +15,24 @@ TENANT_EMAIL=$4
 TENANT_LISTENER_PRIORITY=$5
 PRODUCT_IMAGE_VERSION=$6
 
+# These scripts normally run inside the provisioning CodeBuild project, which
+# is non-interactive and already scoped to one account by its role. Anywhere
+# else, require the same account guard as scripts/deploy.sh and stop for
+# approval of any IAM or security group broadening.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -n "${CODEBUILD_BUILD_ID:-}" ]]; then
+  REQUIRE_APPROVAL=never
+else
+  GUARD="$SCRIPT_DIR/../../../../scripts/lib/deployment-guard.sh"
+  if [[ ! -f "$GUARD" ]]; then
+    echo "Run this script from the provisioning pipeline, or from a full repository checkout" >&2
+    exit 1
+  fi
+  source "$GUARD"
+  REQUIRE_APPROVAL=broadening
+fi
+cd "$SCRIPT_DIR"
+
 cd ../cdk
 echo ${PWD}
 echo Compiling TypeScript
@@ -25,7 +44,7 @@ echo Executing npm run build
 npm run build
 
 echo Executing cdk synth
-cdk synth
+npx cdk synth --quiet
 
 echo Starting the deployment of CDK Stack
 
@@ -38,7 +57,7 @@ npx cdk deploy "Cell-$CELL_ID-Tenant-$TENANT_ID" --app "npx ts-node bin/app.ts" 
   --context tenantListenerPriorityBase="$TENANT_LISTENER_PRIORITY" \
   --context productImageVersion="$PRODUCT_IMAGE_VERSION" \
   --no-staging \
-  --require-approval never \
+  --require-approval "$REQUIRE_APPROVAL" \
   --concurrency 10 \
   --asset-parallelism true \
   --outputs-file tenant_stack_outputs.json

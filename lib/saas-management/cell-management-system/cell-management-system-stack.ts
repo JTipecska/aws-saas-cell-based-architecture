@@ -9,7 +9,9 @@ import {
   JsonSchemaVersion,
   JsonSchemaType,  
   MethodLoggingLevel,
-  LogGroupLogDestination
+  LogGroupLogDestination,
+  IResource,
+  RequestValidator,
 } from 'aws-cdk-lib/aws-apigateway';
 import { Table, AttributeType, BillingMode, ProjectionType } from 'aws-cdk-lib/aws-dynamodb';
 import { Rule, Schedule, EventBus } from 'aws-cdk-lib/aws-events';
@@ -41,6 +43,30 @@ export class CellManagementSystem extends Stack {
 
     Tags.of(this).add('SaaSApplicationService', 'CellManagementSystem');
 
+    const configuredOrigins = this.node.tryGetContext('corsAllowedOrigins') || [];
+    const allowedOrigins = Array.isArray(configuredOrigins) ? configuredOrigins : [configuredOrigins];
+    if (allowedOrigins.some((origin) => typeof origin !== 'string' || origin === '*')) {
+      throw new Error('corsAllowedOrigins must be an explicit list of trusted origins, without wildcards');
+    }
+
+    const addCorsPreflight = (resource: IResource, methods: string[]) => {
+      if (allowedOrigins.length === 0) {
+        return;
+      }
+      resource.addCorsPreflight({
+        allowOrigins: allowedOrigins,
+        allowMethods: methods,
+        allowHeaders: [
+          'Content-Type',
+          'X-Amz-Date',
+          'Authorization',
+          'X-Api-Key',
+          'X-Amz-Security-Token',
+          'X-Amz-User-Agent',
+        ],
+      });
+    };
+
     const identityProvider = new IdentityProvider(this, 'IdentityProvider');
     const idpDetails = identityProvider.identityDetails;
 
@@ -53,7 +79,10 @@ export class CellManagementSystem extends Stack {
       index: 'controlPlaneAuthorizer.py',
       entry: 'lib/saas-management/cell-management-system/src/lambdas/Authorizer', 
       handler: 'handler',         
-      environmentVariables: {'IDP_DETAILS': JSON.stringify(idpDetails)}
+      environmentVariables: {
+        'IDP_DETAILS': JSON.stringify(idpDetails),
+        'REQUIRED_GROUP': identityProvider.administratorGroupName,
+      }
     });
 
     const tokenAuthorizer = new TokenAuthorizer(this, 'ControlPlaneAuthorizer', {
@@ -66,7 +95,8 @@ export class CellManagementSystem extends Stack {
     const cellManagementTable = new Table(this, 'cellManagementTable', {
       partitionKey: { name: 'PK', type: AttributeType.STRING },
       billingMode: BillingMode.PAY_PER_REQUEST,
-      removalPolicy: RemovalPolicy.DESTROY,
+      removalPolicy: RemovalPolicy.RETAIN,
+      deletionProtection: true,
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
     });
 
@@ -89,8 +119,8 @@ export class CellManagementSystem extends Stack {
     });
 
     const restAPIAccessLogGroup = new LogGroup(this, 'APIGatewayAccessLogs', {
-      removalPolicy: RemovalPolicy.DESTROY,
-      retention: RetentionDays.ONE_WEEK,
+      removalPolicy: RemovalPolicy.RETAIN,
+      retention: RetentionDays.ONE_MONTH,
     });
 
     /**
@@ -100,7 +130,7 @@ export class CellManagementSystem extends Stack {
       deployOptions: {
         stageName: 'prod',
         loggingLevel: MethodLoggingLevel.ERROR,
-        dataTraceEnabled: true,
+        dataTraceEnabled: false,
         metricsEnabled: true,
         accessLogDestination: new LogGroupLogDestination(restAPIAccessLogGroup),
       },
@@ -117,6 +147,18 @@ export class CellManagementSystem extends Stack {
     /**
      * Start of createCell method and associated resources
      */
+    const bodyValidator = new RequestValidator(this, 'BodyValidator', {
+      restApi: api,
+      validateRequestBody: true,
+      validateRequestParameters: false,
+    });
+
+    const parameterValidator = new RequestValidator(this, 'ParameterValidator', {
+      restApi: api,
+      validateRequestBody: false,
+      validateRequestParameters: true,
+    });
+
     const createCellRequestModel = api.addModel('CreateCellRequestModel', {
       contentType: 'application/json',
       schema: {
@@ -154,18 +196,7 @@ export class CellManagementSystem extends Stack {
 
     const createCellResource = api.root.addResource("CreateCell");
     
-    createCellResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['POST', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ],
-    })
+    addCorsPreflight(createCellResource, ['POST', 'OPTIONS']);
 
     // Create a method and associate the request model
     const createCellMethod = createCellResource.addMethod('POST',      
@@ -174,10 +205,7 @@ export class CellManagementSystem extends Stack {
         requestModels: {
           'application/json': createCellRequestModel,
         },
-        requestValidatorOptions: {
-          validateRequestBody: true,
-          validateRequestParameters: false,
-        },
+        requestValidator: bodyValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       },
@@ -196,28 +224,14 @@ export class CellManagementSystem extends Stack {
     
     const listCellsResource = api.root.addResource("ListCells");
 
-    listCellsResource.addCorsPreflight({
-      allowOrigins: ['*'],
-      allowMethods: ['GET', 'OPTIONS'],
-      allowHeaders: [
-        'Content-Type',
-        'X-Amz-Date',
-        'Authorization',
-        'X-Api-Key',
-        'X-Amz-Security-Token',
-        'X-Amz-User-Agent',
-      ],
-    })
+    addCorsPreflight(listCellsResource, ['GET', 'OPTIONS']);
 
     // Create a method and associate the request model
     const listCellsMethod = listCellsResource.addMethod(
       'GET',
       new LambdaIntegration(listCellsLambda.lambdaFunction),
       {
-        requestValidatorOptions: {
-          validateRequestBody: false,
-          validateRequestParameters: false,
-        },
+
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
@@ -241,18 +255,7 @@ export class CellManagementSystem extends Stack {
 
     const describeCellResource = api.root.addResource("DescribeCell");
 
-    describeCellResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['GET', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ],
-    })
+    addCorsPreflight(describeCellResource, ['GET', 'OPTIONS']);
 
     // Create a method and associate the request model for describe cell
     const describeCellMethod = describeCellResource.addMethod(
@@ -262,10 +265,7 @@ export class CellManagementSystem extends Stack {
         requestParameters: {
           'method.request.querystring.CellId': true,
         },
-        requestValidatorOptions: {
-          validateRequestBody: false,
-          validateRequestParameters: true,
-        },
+        requestValidator: parameterValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
@@ -324,18 +324,7 @@ export class CellManagementSystem extends Stack {
 
     // Create a resource
     const assignTenantToCellResource = api.root.addResource('AssignTenantToCell');
-    assignTenantToCellResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['POST', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ],
-    })
+    addCorsPreflight(assignTenantToCellResource, ['POST', 'OPTIONS']);
 
     // Create a method and associate the request model
     const assignTenantToCellMethod = assignTenantToCellResource.addMethod(
@@ -345,10 +334,7 @@ export class CellManagementSystem extends Stack {
         requestModels: {
           'application/json': assignTenantToCellRequestModel,
         },
-        requestValidatorOptions: {
-          validateRequestBody: true,
-          validateRequestParameters: false,
-        },
+        requestValidator: bodyValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
@@ -371,18 +357,7 @@ export class CellManagementSystem extends Stack {
 
     const describeTenantResource = api.root.addResource("DescribeTenant");
 
-    describeTenantResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['GET', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ],
-    })
+    addCorsPreflight(describeTenantResource, ['GET', 'OPTIONS']);
 
     // Create a method and associate the request model for describe tenant
     const describeTenantMethod = describeTenantResource.addMethod(
@@ -393,10 +368,7 @@ export class CellManagementSystem extends Stack {
           'method.request.querystring.CellId': true,
           'method.request.querystring.TenantId': true,
         },
-        requestValidatorOptions: {
-          validateRequestBody: false,
-          validateRequestParameters: true,
-        },
+        requestValidator: parameterValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
@@ -420,18 +392,7 @@ export class CellManagementSystem extends Stack {
 
     const listTenantsResource = api.root.addResource("ListTenants");
 
-    listTenantsResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['GET', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ],
-    })
+    addCorsPreflight(listTenantsResource, ['GET', 'OPTIONS']);
 
     // Create a method and associate the request model for list tenants
     const listTenantsMethod = listTenantsResource.addMethod(
@@ -441,10 +402,7 @@ export class CellManagementSystem extends Stack {
         requestParameters: {
           'method.request.querystring.CellId': true,          
         },
-        requestValidatorOptions: {
-          validateRequestBody: false,
-          validateRequestParameters: true,
-        },
+        requestValidator: parameterValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
@@ -487,18 +445,7 @@ export class CellManagementSystem extends Stack {
 
     // Create a resource
     const deactivateTenantResource = api.root.addResource('DeactivateTenant');
-    deactivateTenantResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['PUT', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ],
-    });
+    addCorsPreflight(deactivateTenantResource, ['PUT', 'OPTIONS']);
 
     // Create a method and associate the request model
     const deactivateTenantMethod = deactivateTenantResource.addMethod(
@@ -508,10 +455,7 @@ export class CellManagementSystem extends Stack {
         requestModels: {
           'application/json': deactivateTenantRequestModel,
         },
-        requestValidatorOptions: {
-          validateRequestBody: true,
-          validateRequestParameters: false,
-        },
+        requestValidator: bodyValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
@@ -551,7 +495,11 @@ export class CellManagementSystem extends Stack {
     });
 
     activateTenantLambda.lambdaFunction.addToRolePolicy(new PolicyStatement({
-      actions: ['cloudfront-keyvaluestore:PutKey','cloudfront-keyvaluestore:DescribeKeyValueStore'],
+      actions: [
+        'cloudfront-keyvaluestore:GetKey',
+        'cloudfront-keyvaluestore:PutKey',
+        'cloudfront-keyvaluestore:DescribeKeyValueStore',
+      ],
       resources: [cellToTenantKvs.keyValueStoreArn],
     }));
 
@@ -559,18 +507,7 @@ export class CellManagementSystem extends Stack {
 
     // Create a resource
     const activateTenantResource = api.root.addResource('ActivateTenant');
-    activateTenantResource.addCorsPreflight({
-      allowOrigins: ['*'],
-      allowMethods: ['PUT', 'OPTIONS'],
-      allowHeaders: [
-        'Content-Type',
-        'X-Amz-Date',
-        'Authorization',
-        'X-Api-Key',
-        'X-Amz-Security-Token',
-        'X-Amz-User-Agent',
-      ],
-    });
+    addCorsPreflight(activateTenantResource, ['PUT', 'OPTIONS']);
     
     // Create a method and associate the request model
     const activateTenantMethod = activateTenantResource.addMethod(
@@ -580,10 +517,7 @@ export class CellManagementSystem extends Stack {
         requestModels: {
           'application/json': activateTenantRequestModel,
         },
-        requestValidatorOptions: {
-          validateRequestBody: true,
-          validateRequestParameters: false,
-        },
+        requestValidator: bodyValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }

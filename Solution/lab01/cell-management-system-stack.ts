@@ -6,33 +6,34 @@ import {
   TokenAuthorizer,
   LambdaIntegration,
   EndpointType,
-  Model,
   JsonSchemaVersion,
   JsonSchemaType,  
   MethodLoggingLevel,
-  LogGroupLogDestination
+  LogGroupLogDestination,
+  IResource,
+  RequestValidator,
 } from 'aws-cdk-lib/aws-apigateway';
-import * as dynamodb from 'aws-cdk-lib/aws-dynamodb';
-import * as events from 'aws-cdk-lib/aws-events';
+import { Table, AttributeType, BillingMode, ProjectionType } from 'aws-cdk-lib/aws-dynamodb';
+import { Rule, Schedule, EventBus } from 'aws-cdk-lib/aws-events';
 import * as targets from 'aws-cdk-lib/aws-events-targets';
-import * as s3 from 'aws-cdk-lib/aws-s3';
-import * as iam from 'aws-cdk-lib/aws-iam';
-import * as ssm from 'aws-cdk-lib/aws-ssm';
+import { PolicyStatement } from 'aws-cdk-lib/aws-iam';
+import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import { LogGroup, RetentionDays} from 'aws-cdk-lib/aws-logs';
 import { Construct } from 'constructs';
 import { IdentityProvider } from './identity-provider-construct';
 import { LambdaFunction  } from '../src/lambda-function-construct';
+import { KeyValueStore } from 'aws-cdk-lib/aws-cloudfront';
 import { CdkNagUtils } from './src/utils/cdk-nag-utils'
 
 export interface CellManagementSystemStackProps extends StackProps
 {
-  readonly s3ConfigBucketName: string;
+  readonly cellToTenantKvsArn: string;
   readonly eventBusArn: string;
-  readonly versionSsmParameter: ssm.StringParameter;
+  readonly versionSsmParameter: StringParameter;
 }
 
 export class CellManagementSystem extends Stack {
-  readonly cellManagementTable: dynamodb.Table;
+  readonly cellManagementTable: Table;
 
   constructor(scope: Construct, id: string, props: CellManagementSystemStackProps) {
     super(scope, id, props);
@@ -42,10 +43,35 @@ export class CellManagementSystem extends Stack {
 
     Tags.of(this).add('SaaSApplicationService', 'CellManagementSystem');
 
+    const configuredOrigins = this.node.tryGetContext('corsAllowedOrigins') || [];
+    const allowedOrigins = Array.isArray(configuredOrigins) ? configuredOrigins : [configuredOrigins];
+    if (allowedOrigins.some((origin) => typeof origin !== 'string' || origin === '*')) {
+      throw new Error('corsAllowedOrigins must be an explicit list of trusted origins, without wildcards');
+    }
+
+    const addCorsPreflight = (resource: IResource, methods: string[]) => {
+      if (allowedOrigins.length === 0) {
+        return;
+      }
+      resource.addCorsPreflight({
+        allowOrigins: allowedOrigins,
+        allowMethods: methods,
+        allowHeaders: [
+          'Content-Type',
+          'X-Amz-Date',
+          'Authorization',
+          'X-Api-Key',
+          'X-Amz-Security-Token',
+          'X-Amz-User-Agent',
+        ],
+      });
+    };
+
     const identityProvider = new IdentityProvider(this, 'IdentityProvider');
     const idpDetails = identityProvider.identityDetails;
 
-    const cellManagementBus = events.EventBus.fromEventBusArn(this, 'eventBus', props.eventBusArn);
+    const cellManagementBus = EventBus.fromEventBusArn(this, 'eventBus', props.eventBusArn);
+    const cellToTenantKvs = KeyValueStore.fromKeyValueStoreArn(this, 'CellToTenantKvs', props.cellToTenantKvsArn);
     
     // Lambda function that processes requests from API Gateway to create a new Cell
     const authorizerLambda = new LambdaFunction(this, 'AuthorizerLambda', {
@@ -53,7 +79,10 @@ export class CellManagementSystem extends Stack {
       index: 'controlPlaneAuthorizer.py',
       entry: 'lib/saas-management/cell-management-system/src/lambdas/Authorizer', 
       handler: 'handler',         
-      environmentVariables: {'IDP_DETAILS': JSON.stringify(idpDetails)}
+      environmentVariables: {
+        'IDP_DETAILS': JSON.stringify(idpDetails),
+        'REQUIRED_GROUP': identityProvider.administratorGroupName,
+      }
     });
 
     const tokenAuthorizer = new TokenAuthorizer(this, 'ControlPlaneAuthorizer', {
@@ -63,28 +92,35 @@ export class CellManagementSystem extends Stack {
     });
 
     // Create DynamoDB Table for Cell Management
-    const cellManagementTable = new dynamodb.Table(this, 'cellManagementTable', {
-      partitionKey: { name: 'PK', type: dynamodb.AttributeType.STRING },
-      billingMode: dynamodb.BillingMode.PAY_PER_REQUEST,
-      removalPolicy: RemovalPolicy.DESTROY,
+    const cellManagementTable = new Table(this, 'cellManagementTable', {
+      partitionKey: { name: 'PK', type: AttributeType.STRING },
+      billingMode: BillingMode.PAY_PER_REQUEST,
+      removalPolicy: RemovalPolicy.RETAIN,
+      deletionProtection: true,
       pointInTimeRecoverySpecification: { pointInTimeRecoveryEnabled: true },
     });
 
     // Add Global Secondary Index
     cellManagementTable.addGlobalSecondaryIndex({
       indexName: 'TenantIDIndex',
-      partitionKey: { name: 'tenant_id', type: dynamodb.AttributeType.STRING },
+      partitionKey: { name: 'tenant_id', type: AttributeType.STRING },
       // You can optionally add a sort key if needed
       // sortKey: { name: 'someOtherAttribute', type: dynamodb.AttributeType.STRING },
-      projectionType: dynamodb.ProjectionType.INCLUDE,
+      projectionType: ProjectionType.INCLUDE,
       nonKeyAttributes: ['cell_id', 'tenant_name', 'tenant_email', 'tenant_tier'],
     });
 
-    const s3ConfigBucket = s3.Bucket.fromBucketName(this, 'requestRouterConfigBucket',props.s3ConfigBucketName)
+    cellManagementTable.addGlobalSecondaryIndex({
+      indexName: 'TenantsByCellIdIndex',
+      partitionKey: { name: 'cell_id', type: AttributeType.STRING },
+      sortKey: { name: 'tenant_id', type: AttributeType.STRING },
+      projectionType: ProjectionType.INCLUDE,
+      nonKeyAttributes: ['tenant_name', 'current_status'],
+    });
 
     const restAPIAccessLogGroup = new LogGroup(this, 'APIGatewayAccessLogs', {
-      removalPolicy: RemovalPolicy.DESTROY,
-      retention: RetentionDays.ONE_WEEK,
+      removalPolicy: RemovalPolicy.RETAIN,
+      retention: RetentionDays.ONE_MONTH,
     });
 
     /**
@@ -94,7 +130,7 @@ export class CellManagementSystem extends Stack {
       deployOptions: {
         stageName: 'prod',
         loggingLevel: MethodLoggingLevel.ERROR,
-        dataTraceEnabled: true,
+        dataTraceEnabled: false,
         metricsEnabled: true,
         accessLogDestination: new LogGroupLogDestination(restAPIAccessLogGroup),
       },
@@ -111,6 +147,18 @@ export class CellManagementSystem extends Stack {
     /**
      * Start of createCell method and associated resources
      */
+    const bodyValidator = new RequestValidator(this, 'BodyValidator', {
+      restApi: api,
+      validateRequestBody: true,
+      validateRequestParameters: false,
+    });
+
+    const parameterValidator = new RequestValidator(this, 'ParameterValidator', {
+      restApi: api,
+      validateRequestBody: false,
+      validateRequestParameters: true,
+    });
+
     const createCellRequestModel = api.addModel('CreateCellRequestModel', {
       contentType: 'application/json',
       schema: {
@@ -148,18 +196,7 @@ export class CellManagementSystem extends Stack {
 
     const createCellResource = api.root.addResource("CreateCell");
     
-    createCellResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['POST', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ],
-    })
+    addCorsPreflight(createCellResource, ['POST', 'OPTIONS']);
 
     // Create a method and associate the request model
     const createCellMethod = createCellResource.addMethod('POST',      
@@ -168,10 +205,7 @@ export class CellManagementSystem extends Stack {
         requestModels: {
           'application/json': createCellRequestModel,
         },
-        requestValidatorOptions: {
-          validateRequestBody: true,
-          validateRequestParameters: false,
-        },
+        requestValidator: bodyValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       },
@@ -190,28 +224,14 @@ export class CellManagementSystem extends Stack {
     
     const listCellsResource = api.root.addResource("ListCells");
 
-    listCellsResource.addCorsPreflight({
-      allowOrigins: ['*'],
-      allowMethods: ['GET', 'OPTIONS'],
-      allowHeaders: [
-        'Content-Type',
-        'X-Amz-Date',
-        'Authorization',
-        'X-Api-Key',
-        'X-Amz-Security-Token',
-        'X-Amz-User-Agent',
-      ],
-    })
+    addCorsPreflight(listCellsResource, ['GET', 'OPTIONS']);
 
     // Create a method and associate the request model
     const listCellsMethod = listCellsResource.addMethod(
       'GET',
       new LambdaIntegration(listCellsLambda.lambdaFunction),
       {
-        requestValidatorOptions: {
-          validateRequestBody: false,
-          validateRequestParameters: false,
-        },
+
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
@@ -235,18 +255,7 @@ export class CellManagementSystem extends Stack {
 
     const describeCellResource = api.root.addResource("DescribeCell");
 
-    describeCellResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['GET', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ],
-    })
+    addCorsPreflight(describeCellResource, ['GET', 'OPTIONS']);
 
     // Create a method and associate the request model for describe cell
     const describeCellMethod = describeCellResource.addMethod(
@@ -256,19 +265,15 @@ export class CellManagementSystem extends Stack {
         requestParameters: {
           'method.request.querystring.CellId': true,
         },
-        requestValidatorOptions: {
-          validateRequestBody: false,
-          validateRequestParameters: true,
-        },
+        requestValidator: parameterValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
     );
 
-    // TODO: Complete the below code to deploy the updateCell stack..
     /**
-    * Start of updateCell method and associated resources
-    */
+     * Start of updateCell method and associated resources
+     */
     const updateCellRequestModel = api.addModel('UpdateCellRequestModel', {
       contentType: 'application/json',
       schema: {
@@ -278,9 +283,12 @@ export class CellManagementSystem extends Stack {
         properties: {
           CellId: {
             type: JsonSchemaType.STRING,
+            pattern: '^[a-z0-9][a-z0-9-]{0,63}$',
           },
           CellName: {
             type: JsonSchemaType.STRING,
+            minLength: 1,
+            maxLength: 128,
           },
           WaveNumber: {
             type: JsonSchemaType.INTEGER,
@@ -288,35 +296,29 @@ export class CellManagementSystem extends Stack {
           }
         },
         required: ['CellId'],
+        additionalProperties: false,
       },
     });
 
-    // Lambda function that processes requests from API Gateway to create a new Cell
+    // Lambda function that processes requests from API Gateway to update an existing Cell
     const updateCellLambda = new LambdaFunction(this, 'UpdateCellFunction', {
       friendlyFunctionName: 'UpdateCellFunction',
       index: 'updateCell.py',
-      entry: 'lib/saas-management/cell-management-system/src/lambdas/UpdateCell', 
-      handler: 'handler',        
+      entry: 'lib/saas-management/cell-management-system/src/lambdas/UpdateCell',
+      handler: 'handler',
       environmentVariables: {'CELL_MANAGEMENT_TABLE': cellManagementTable.tableArn}
     });
+    // UpdateItem only. The function cannot read, scan or delete cell records.
+    updateCellLambda.lambdaFunction.addToRolePolicy(new PolicyStatement({
+      actions: ['dynamodb:UpdateItem'],
+      resources: [cellManagementTable.tableArn],
+    }));
 
-    cellManagementTable.grantWriteData(updateCellLambda.lambdaFunction);
-    
-    const updateCellResource = api.root.addResource("UpdateCell");
-    updateCellResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['PUT', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ]
-    })
+    const updateCellResource = api.root.addResource('UpdateCell');
 
-    // Create a method and associate the request model
+    addCorsPreflight(updateCellResource, ['PUT', 'OPTIONS']);
+
+    // Create a method and associate the request model for update cell
     const updateCellMethod = updateCellResource.addMethod(
       'PUT',
       new LambdaIntegration(updateCellLambda.lambdaFunction),
@@ -324,14 +326,13 @@ export class CellManagementSystem extends Stack {
         requestModels: {
           'application/json': updateCellRequestModel,
         },
-        requestValidatorOptions: {
-          validateRequestBody: true,
-          validateRequestParameters: false,
-        },
+        requestValidator: bodyValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
     );
+
+    
     /**
      * Start of assignTenantToCell method and associated resources
      */
@@ -375,7 +376,7 @@ export class CellManagementSystem extends Stack {
     cellManagementTable.grantReadWriteData(assignTenantToCellLambda.lambdaFunction);
     cellManagementBus.grantPutEventsTo(assignTenantToCellLambda.lambdaFunction);
 
-    const policyStatement = new iam.PolicyStatement({
+    const policyStatement = new PolicyStatement({
       actions: ['ssm:GetParameter'],
       resources: [props.versionSsmParameter.parameterArn],
     });
@@ -383,18 +384,7 @@ export class CellManagementSystem extends Stack {
 
     // Create a resource
     const assignTenantToCellResource = api.root.addResource('AssignTenantToCell');
-    assignTenantToCellResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['POST', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ],
-    })
+    addCorsPreflight(assignTenantToCellResource, ['POST', 'OPTIONS']);
 
     // Create a method and associate the request model
     const assignTenantToCellMethod = assignTenantToCellResource.addMethod(
@@ -404,10 +394,7 @@ export class CellManagementSystem extends Stack {
         requestModels: {
           'application/json': assignTenantToCellRequestModel,
         },
-        requestValidatorOptions: {
-          validateRequestBody: true,
-          validateRequestParameters: false,
-        },
+        requestValidator: bodyValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
@@ -430,20 +417,9 @@ export class CellManagementSystem extends Stack {
 
     const describeTenantResource = api.root.addResource("DescribeTenant");
 
-    describeTenantResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['GET', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ],
-    })
+    addCorsPreflight(describeTenantResource, ['GET', 'OPTIONS']);
 
-    // Create a method and associate the request model for describe cell
+    // Create a method and associate the request model for describe tenant
     const describeTenantMethod = describeTenantResource.addMethod(
       'GET',
       new LambdaIntegration(describeTenantLambda.lambdaFunction),
@@ -452,14 +428,46 @@ export class CellManagementSystem extends Stack {
           'method.request.querystring.CellId': true,
           'method.request.querystring.TenantId': true,
         },
-        requestValidatorOptions: {
-          validateRequestBody: false,
-          validateRequestParameters: true,
-        },
+        requestValidator: parameterValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
     );
+
+
+    /**
+     * Start of ListTenants method and associated resources
+     */    
+    // Lambda function that processes requests from API Gateway to List an existing Cell
+    const listTenantsLambda = new LambdaFunction(this, 'ListTenantsFunction', {
+      friendlyFunctionName: 'ListTenantsFunction',
+      index: 'listTenants.py',
+      entry: 'lib/saas-management/cell-management-system/src/lambdas/ListTenants', 
+      handler: 'handler',      
+      environmentVariables: {
+        'TENANT_MANAGEMENT_TABLE': cellManagementTable.tableArn
+      }
+    })
+    cellManagementTable.grantReadData(listTenantsLambda.lambdaFunction); 
+
+    const listTenantsResource = api.root.addResource("ListTenants");
+
+    addCorsPreflight(listTenantsResource, ['GET', 'OPTIONS']);
+
+    // Create a method and associate the request model for list tenants
+    const listTenantsMethod = listTenantsResource.addMethod(
+      'GET',
+      new LambdaIntegration(listTenantsLambda.lambdaFunction),
+      {
+        requestParameters: {
+          'method.request.querystring.CellId': true,          
+        },
+        requestValidator: parameterValidator,
+        authorizationType: AuthorizationType.CUSTOM,
+        authorizer: tokenAuthorizer,
+      }
+    );
+
 
     /**
      * Start of deactivateTenant method and associated resources
@@ -479,33 +487,25 @@ export class CellManagementSystem extends Stack {
       },
     });
 
-    // Lambda function that processes requests from API Gateway to create a new Tenant
+    // Lambda function that processes requests from API Gateway to Deactive a Tenant
     const deactivateTenantLambda = new LambdaFunction(this, 'DeactivateTenantFunction', {
       friendlyFunctionName: 'DeactivateTenant',
       index: 'deactivateTenant.py',
       entry: 'lib/saas-management/cell-management-system/src/lambdas/DeactivateTenant', 
       handler: 'handler', 
       environmentVariables: {
-        "S3_BUCKET_NAME": s3ConfigBucket.bucketName,
+        "CELL_ROUTER_KVS_ARN": cellToTenantKvs.keyValueStoreArn,
       },        
     });
 
-    s3ConfigBucket.grantReadWrite(deactivateTenantLambda.lambdaFunction);
+    deactivateTenantLambda.lambdaFunction.addToRolePolicy(new PolicyStatement({
+      actions: ['cloudfront-keyvaluestore:DeleteKey','cloudfront-keyvaluestore:DescribeKeyValueStore'],
+      resources: [cellToTenantKvs.keyValueStoreArn],
+    }));
 
     // Create a resource
     const deactivateTenantResource = api.root.addResource('DeactivateTenant');
-    deactivateTenantResource.addCorsPreflight({
-      allowOrigins: ['*'],
-        allowMethods: ['PUT', 'OPTIONS'],
-        allowHeaders: [
-          'Content-Type',
-          'X-Amz-Date',
-          'Authorization',
-          'X-Api-Key',
-          'X-Amz-Security-Token',
-          'X-Amz-User-Agent',
-        ],
-    });
+    addCorsPreflight(deactivateTenantResource, ['PUT', 'OPTIONS']);
 
     // Create a method and associate the request model
     const deactivateTenantMethod = deactivateTenantResource.addMethod(
@@ -515,10 +515,7 @@ export class CellManagementSystem extends Stack {
         requestModels: {
           'application/json': deactivateTenantRequestModel,
         },
-        requestValidatorOptions: {
-          validateRequestBody: true,
-          validateRequestParameters: false,
-        },
+        requestValidator: bodyValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
@@ -552,28 +549,25 @@ export class CellManagementSystem extends Stack {
       entry: 'lib/saas-management/cell-management-system/src/lambdas/ActivateTenant', 
       handler: 'handler', 
       environmentVariables: {
-        S3_BUCKET_NAME: s3ConfigBucket.bucketName,
         CELL_MANAGEMENT_TABLE: cellManagementTable.tableArn,
+        CELL_ROUTER_KVS_ARN: cellToTenantKvs.keyValueStoreArn
       },        
     });
 
-    s3ConfigBucket.grantReadWrite(activateTenantLambda.lambdaFunction);
+    activateTenantLambda.lambdaFunction.addToRolePolicy(new PolicyStatement({
+      actions: [
+        'cloudfront-keyvaluestore:GetKey',
+        'cloudfront-keyvaluestore:PutKey',
+        'cloudfront-keyvaluestore:DescribeKeyValueStore',
+      ],
+      resources: [cellToTenantKvs.keyValueStoreArn],
+    }));
+
     cellManagementTable.grantReadData(activateTenantLambda.lambdaFunction);
 
     // Create a resource
     const activateTenantResource = api.root.addResource('ActivateTenant');
-    activateTenantResource.addCorsPreflight({
-      allowOrigins: ['*'],
-      allowMethods: ['PUT', 'OPTIONS'],
-      allowHeaders: [
-        'Content-Type',
-        'X-Amz-Date',
-        'Authorization',
-        'X-Api-Key',
-        'X-Amz-Security-Token',
-        'X-Amz-User-Agent',
-      ],
-    });
+    addCorsPreflight(activateTenantResource, ['PUT', 'OPTIONS']);
     
     // Create a method and associate the request model
     const activateTenantMethod = activateTenantResource.addMethod(
@@ -583,10 +577,7 @@ export class CellManagementSystem extends Stack {
         requestModels: {
           'application/json': activateTenantRequestModel,
         },
-        requestValidatorOptions: {
-          validateRequestBody: true,
-          validateRequestParameters: false,
-        },
+        requestValidator: bodyValidator,
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: tokenAuthorizer,
       }
@@ -604,14 +595,14 @@ export class CellManagementSystem extends Stack {
     cellManagementTable.grantReadData(capacityObserverLambda.lambdaFunction);
 
     // Create an EventBridge rule that runs every minute
-    const scheduledCapacityCheckRule = new events.Rule(this, 'ScheduleCapacityCheckRule', {
-      schedule: events.Schedule.expression('rate(1 minute)'),
+    const scheduledCapacityCheckRule = new Rule(this, 'ScheduleCapacityCheckRule', {
+      schedule: Schedule.expression('rate(1 minute)'),
       enabled: true
     });
 
     scheduledCapacityCheckRule.addTarget(new targets.LambdaFunction(capacityObserverLambda.lambdaFunction));
 
-    // Lambda function that processes requests from API Gateway to create a new Cell
+    // Lambda function that persist metadata for Cells from EventBridge
     const persistCellMetadataLambda = new LambdaFunction(this, 'PersistCellMetadataFunction', {
       friendlyFunctionName: 'PersistCellMetadataFunction',
       index: 'persistCellMetadata.py',
@@ -623,8 +614,8 @@ export class CellManagementSystem extends Stack {
     cellManagementTable.grantWriteData(persistCellMetadataLambda.lambdaFunction);    
 
 
-    // Create an EventBridge rule to process Metadata from Cell creation
-    const persistCellMetadataRule = new events.Rule(this, 'PersistCellMetadataRule', {
+    // Create an EventBridge rule to process Metadata for Cells
+    const persistCellMetadataRule = new Rule(this, 'PersistCellMetadataRule', {
       eventBus: cellManagementBus,
       eventPattern: {
         source: ['cellManagement.cellCreated','cellManagement.cellCreationError'],
@@ -637,7 +628,7 @@ export class CellManagementSystem extends Stack {
     /**
      * Start of Persist Tenant
      */
-    // Lambda function that processes requests from API Gateway to create a new Cell
+    // Lambda function that persist metadata for Tenants from EventBridge
     const persistTenantMetadataLambda = new LambdaFunction(this, 'PersistTenantMetadataFunction', {
       friendlyFunctionName: 'PersistTenantMetadataFunction',
       index: 'persistTenantMetadata.py',
@@ -648,8 +639,8 @@ export class CellManagementSystem extends Stack {
     cellManagementTable.grantReadWriteData(persistTenantMetadataLambda.lambdaFunction);
 
 
-    // Create an EventBridge rule to process Metadata from Cell creation
-    const persistTenantMetadataRule = new events.Rule(this, 'PersistTenantMetadataRule', {
+    // Create an EventBridge rule to process Metadata from Tenant creation
+    const persistTenantMetadataRule = new Rule(this, 'PersistTenantMetadataRule', {
       eventBus: cellManagementBus,
       eventPattern: {
         source: ['cellManagement.tenantCreated','cellManagement.tenantCreationError'],

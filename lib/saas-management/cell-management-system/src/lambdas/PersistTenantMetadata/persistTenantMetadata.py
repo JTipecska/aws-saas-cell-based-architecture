@@ -16,7 +16,7 @@ logger.setLevel(logging.INFO)
 def handler(event, context):
      
     # Log the entire event
-    logger.info('Received event: %s', event)
+    logger.info('Received event %s', event.get('source') or event.get('detail-type'))
 
     source = event.get("source")
 
@@ -24,10 +24,10 @@ def handler(event, context):
     detail = event.get('detail')
     if source == "cellManagement.tenantCreated":
         try:
-            logger.info('details received: %s', json.dumps(detail))
+            logger.debug('details received: %s', json.dumps(detail))
             logger.info('CELL_ID: %s', detail.get("CELL_ID"))
             logger.info('TENANT_ID: %s', detail.get("TENANT_ID"))
-            logger.info('STACK_OUTPUTS: %s', detail.get("STACK_OUTPUTS"))
+            logger.debug('STACK_OUTPUTS: %s', detail.get("STACK_OUTPUTS"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             logger.error('Invalid JSON or encoding in request body')
             return {
@@ -36,7 +36,7 @@ def handler(event, context):
             }
     elif source == "cellManagement.tenantCreationError":
         try:
-            logger.info('error details received: %s', json.dumps(detail))
+            logger.debug('error details received: %s', json.dumps(detail))
             logger.info('CELL_ID: %s', detail.get("CELL_ID"))
             logger.info('TENANT_ID: %s', detail.get("TENANT_ID"))
         except (json.JSONDecodeError, UnicodeDecodeError):

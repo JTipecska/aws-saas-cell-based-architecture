@@ -1,1 +1,4 @@
-aws-embedded-metrics==3.2.0
+aws-embedded-metrics==3.5.0
+# Transitive pins for security fixes (PYSEC-2026-4397, PYSEC-2026-4399, PYSEC-2026-4244).
+aiohttp>=3.14.4
+multidict>=6.9.1

@@ -13,7 +13,7 @@ logger.setLevel(logging.INFO)
 def handler(event, context):
      
     # Log the entire event
-    logger.info('Received event: %s', event)
+    logger.info('Received %s %s', event.get('httpMethod'), event.get('resource'))
 
     # Extract the request body
     try:

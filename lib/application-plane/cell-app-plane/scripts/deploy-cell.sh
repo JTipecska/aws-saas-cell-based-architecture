@@ -1,11 +1,12 @@
-#!/bin/bash -e
+#!/bin/bash
+set -euo pipefail
 
-if [ -z "$1" ]; then
+if [ -z "${1:-}" ]; then
   echo "Usage: $0 <cellName> <cellSize>"
   exit 1
 fi
 
-if [ -z "$2" ]; then
+if [ -z "${2:-}" ]; then
   echo "Usage: $0 <cellName> <cellSize>"
   exit 1
 fi
@@ -13,6 +14,24 @@ fi
 CELL_NAME=$1
 CELL_SIZE=$2
 echo "Deploying Cell $CELL_NAME with Size $CELL_SIZE"
+
+# These scripts normally run inside the provisioning CodeBuild project, which
+# is non-interactive and already scoped to one account by its role. Anywhere
+# else, require the same account guard as scripts/deploy.sh and stop for
+# approval of any IAM or security group broadening.
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [[ -n "${CODEBUILD_BUILD_ID:-}" ]]; then
+  REQUIRE_APPROVAL=never
+else
+  GUARD="$SCRIPT_DIR/../../../../scripts/lib/deployment-guard.sh"
+  if [[ ! -f "$GUARD" ]]; then
+    echo "Run this script from the provisioning pipeline, or from a full repository checkout" >&2
+    exit 1
+  fi
+  source "$GUARD"
+  REQUIRE_APPROVAL=broadening
+fi
+cd "$SCRIPT_DIR"
 
 cd ../cdk
 echo ${PWD}
@@ -24,9 +43,10 @@ npm install
 echo Executing npm run build
 npm run build
 
-echo Executing cdk synth and bootstrap
-cdk synth
-npx cdk bootstrap
+# The account is bootstrapped once by scripts/deploy.sh. Cells do not
+# re-bootstrap: the bootstrap stack is shared by every CDK app in the account.
+echo Executing cdk synth
+npx cdk synth --quiet
 
 echo Starting the deployment of CDK Stack
 
@@ -34,7 +54,7 @@ echo Starting the deployment of CDK Stack
 npx cdk deploy "Cell-$CELL_NAME" --app "npx ts-node bin/app.ts" \
   --context cellId="$CELL_NAME" \
   --context cellSize="$CELL_SIZE" \
-  --require-approval never \
+  --require-approval "$REQUIRE_APPROVAL" \
   --concurrency 10 \
   --asset-parallelism true \
   --outputs-file stack_outputs.json

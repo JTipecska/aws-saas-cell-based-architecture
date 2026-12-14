@@ -17,14 +17,13 @@ logger.setLevel(logging.INFO)
 
 def handler(event, context):
     # Log the entire event
-    logger.info('Received event: %s', event)
+    logger.info('Received %s %s', event.get('httpMethod'), event.get('resource'))
 
     # Extract the request body
     body = event.get('body')
     if body:
         try:
             data = json.loads(body)
-            logger.info('Request body: %s', data)
 
             # Get parameters from the request body
             cell_id = data.get('CellId')
@@ -84,11 +83,11 @@ def handler(event, context):
                                  tenant_tier=tenant_tier, tenant_email=tenant_email, tenant_listener_priority=new_tenant_listener_priority,
                                  product_image_version=product_image_version, cell_size=cell_information.get('cell_size'))
         # Log the response
-        logger.info('Response: %s', response)
+        logger.info('Response status: %s', response.get('statusCode') if isinstance(response, dict) else None)
         return response
     else:
         # Log the response
-        logger.info('Response: %s', cell_status)
+        logger.info('Response status: %s', cell_status.get('statusCode') if isinstance(cell_status, dict) else None)
         return cell_status
 
 

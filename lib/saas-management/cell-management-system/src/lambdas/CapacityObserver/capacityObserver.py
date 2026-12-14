@@ -27,7 +27,7 @@ def handler(event, context):
     response = list_and_process_cells()
 
     # Log the response
-    logger.info('Response: %s', response)
+    logger.info('Response status: %s', response.get('statusCode') if isinstance(response, dict) else None)
     return response
 
 def list_and_process_cells():

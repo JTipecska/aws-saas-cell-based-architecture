@@ -1,286 +1,125 @@
 # Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 # SPDX-License-Identifier: MIT-0
 
-import re
 import json
-import os
-import urllib.request
 import logging
+import os
+import re
 
 import jwt
-from jwt.algorithms import RSAAlgorithm
+from jwt import PyJWKClient
 
 logger = logging.getLogger()
 logger.setLevel(logging.INFO)
 
-region = os.environ['AWS_REGION']
+REGION = os.environ['AWS_REGION']
+IDP_DETAILS = json.loads(os.environ['IDP_DETAILS'])
+REQUIRED_GROUP = os.environ.get('REQUIRED_GROUP', 'cell-administrators')
+USER_POOL_ID = IDP_DETAILS['details']['userPoolId']
+APP_CLIENT_ID = IDP_DETAILS['details']['appClientId']
+ISSUER = f'https://cognito-idp.{REGION}.amazonaws.com/{USER_POOL_ID}'
 
-idp_details=json.loads(os.environ['IDP_DETAILS'])
+_jwks_client = None
 
-def handler(event, context):
-    input_details={}
-    input_details['idpDetails'] = idp_details
 
-    token = event['authorizationToken'].split(" ")
-    if (token[0] != 'Bearer'):
-        raise Exception(
-            'Authorization header should have a format Bearer <JWT> Token')
-    jwt_bearer_token = token[1]
-    logger.info("Method ARN: %s",event['methodArn'])
+def get_jwks_client():
+    global _jwks_client
+    if _jwks_client is None:
+        _jwks_client = PyJWKClient(
+            f'{ISSUER}/.well-known/jwks.json',
+            cache_keys=True,
+            timeout=3,
+        )
+    return _jwks_client
 
-    input_details['jwtToken']=jwt_bearer_token
-    response = validateJWT(input_details)
 
-    # get authenticated claims
-    if (response == False):
-        logger.error('Unauthorized')
-        raise Exception('Unauthorized')
-    else:
-        logger.info(response)
-        principal_id = response["sub"]
-        user_name = response["cognito:username"]
-    
-    tmp = event['methodArn'].split(':')
-    api_gateway_arn_tmp = tmp[5].split('/')
-    aws_account_id = tmp[4]
+METHOD_ARN_PATTERN = re.compile(
+    r'^arn:(aws[a-z-]*):execute-api:([a-z0-9-]+):(\d{12}):([a-z0-9]+)/([A-Za-z0-9_-]+)/([A-Z]+|\*)/.*$'
+)
 
-    policy = AuthPolicy(principal_id, aws_account_id)
-    policy.restApiId = api_gateway_arn_tmp[0]
-    policy.region = tmp[3]
-    policy.stage = api_gateway_arn_tmp[1]
 
-    policy.allowAllMethods()
-    authResponse = policy.build()
+def stage_arn(method_arn):
+    """Returns the ARN covering every method on the calling API stage, or None."""
+    match = METHOD_ARN_PATTERN.match(method_arn or '')
+    if not match:
+        return None
+    partition, region, account_id, api_id, stage, _method = match.groups()
+    return f'arn:{partition}:execute-api:{region}:{account_id}:{api_id}/{stage}/*/*'
 
-    context = {
-        'userName': user_name
+
+def policy(principal_id, effect, resource):
+    return {
+        'principalId': principal_id,
+        'policyDocument': {
+            'Version': '2012-10-17',
+            'Statement': [{
+                'Action': 'execute-api:Invoke',
+                'Effect': effect,
+                'Resource': resource,
+            }],
+        },
     }
 
-    authResponse['context'] = context
-    
-    return authResponse
 
-class HttpVerb:
-    GET = "GET"
-    POST = "POST"
-    PUT = "PUT"
-    PATCH = "PATCH"
-    HEAD = "HEAD"
-    DELETE = "DELETE"
-    OPTIONS = "OPTIONS"
-    ALL = "*"
+def deny_all(principal_id, resource, reason):
+    logger.warning('Authorization denied: %s', reason)
+    return policy(principal_id, 'Deny', resource)
 
-class AuthPolicy(object):
-    awsAccountId = ""
-    """The AWS account id the policy will be generated for. This is used to create the method ARNs."""
-    principalId = ""
-    """The principal used for the policy, this should be a unique identifier for the end user."""
-    version = "2012-10-17"
-    """The policy version used for the evaluation. This should always be '2012-10-17'"""
-    pathRegex = r"^[/.a-zA-Z0-9-\*]+$"
-    """The regular expression used to validate resource paths for the policy"""
 
-    """these are the internal lists of allowed and denied methods. These are lists
-    of objects and each object has 2 properties: A resource ARN and a nullable
-    conditions statement.
-    the build method processes these lists and generates the approriate
-    statements for the final policy"""
-    allowMethods = []
-    denyMethods = []
+def allow_stage(principal_id, resource, user_name, groups):
+    # Every control-plane method requires the same administrator group, so the
+    # Allow covers the whole stage. A narrower per-method Allow would be cached
+    # by API Gateway for this token and wrongly deny the caller's next method.
+    return {
+        **policy(principal_id, 'Allow', resource),
+        'context': {
+            'userName': user_name,
+            'groups': ','.join(groups),
+        },
+    }
 
-    restApiId = "*"
-    """The API Gateway API id. By default this is set to '*'"""
-    region = "*"
-    """The region where the API is deployed. By default this is set to '*'"""
-    stage = "*"
-    """The name of the stage used in the policy. By default this is set to '*'"""
 
-    def __init__(self, principal, awsAccountId):
-        self.awsAccountId = awsAccountId
-        self.principalId = principal
-        self.allowMethods = []
-        self.denyMethods = []
+def handler(event, context):
+    resource = stage_arn(event.get('methodArn'))
+    if resource is None:
+        logger.warning('Authorization denied: malformed method ARN')
+        raise Exception('Unauthorized')
 
-    def _addMethod(self, effect, verb, resource, conditions):
-        """Adds a method to the internal lists of allowed or denied methods. Each object in
-        the internal list contains a resource ARN and a condition statement. The condition
-        statement can be null."""
-        if verb != "*" and not hasattr(HttpVerb, verb):
-            raise NameError("Invalid HTTP verb " + verb +
-                            ". Allowed verbs in HttpVerb class")
-        resourcePattern = re.compile(self.pathRegex)
-        if not resourcePattern.match(resource):
-            raise NameError("Invalid resource path: " + resource +
-                            ". Path should match " + self.pathRegex)
+    authorization = event.get('authorizationToken', '')
+    parts = authorization.split(' ')
+    if len(parts) != 2 or parts[0] != 'Bearer' or not parts[1]:
+        raise Exception('Unauthorized')
 
-        if resource[:1] == "/":
-            resource = resource[1:]
-
-        resourceArn = ("arn:aws:execute-api:" +
-                       self.region + ":" +
-                       self.awsAccountId + ":" +
-                       self.restApiId + "/" +
-                       self.stage + "/" +
-                       verb + "/" +
-                       resource)
-
-        if effect.lower() == "allow":
-            self.allowMethods.append({
-                'resourceArn': resourceArn,
-                'conditions': conditions
-            })
-        elif effect.lower() == "deny":
-            self.denyMethods.append({
-                'resourceArn': resourceArn,
-                'conditions': conditions
-            })
-
-    def _getEmptyStatement(self, effect):
-        """Returns an empty statement object prepopulated with the correct action and the
-        desired effect."""
-        statement = {
-            'Action': 'execute-api:Invoke',
-            'Effect': effect[:1].upper() + effect[1:].lower(),
-            'Resource': []
-        }
-
-        return statement
-
-    def _getStatementForEffect(self, effect, methods):
-        """This function loops over an array of objects containing a resourceArn and
-        conditions statement and generates the array of statements for the policy."""
-        statements = []
-
-        if len(methods) > 0:
-            statement = self._getEmptyStatement(effect)
-
-            for curMethod in methods:
-                if curMethod['conditions'] is None or len(curMethod['conditions']) == 0:
-                    statement['Resource'].append(curMethod['resourceArn'])
-                else:
-                    conditionalStatement = self._getEmptyStatement(effect)
-                    conditionalStatement['Resource'].append(
-                        curMethod['resourceArn'])
-                    conditionalStatement['Condition'] = curMethod['conditions']
-                    statements.append(conditionalStatement)
-
-            statements.append(statement)
-
-        return statements
-
-    def allowAllMethods(self):
-        """Adds a '*' allow to the policy to authorize access to all methods of an API"""
-        self._addMethod("Allow", HttpVerb.ALL, "*", [])
-
-    def denyAllMethods(self):
-        """Adds a '*' allow to the policy to deny access to all methods of an API"""
-        self._addMethod("Deny", HttpVerb.ALL, "*", [])
-
-    def allowMethod(self, verb, resource):
-        """Adds an API Gateway method (Http verb + Resource path) to the list of allowed
-        methods for the policy"""
-        self._addMethod("Allow", verb, resource, [])
-
-    def denyMethod(self, verb, resource):
-        """Adds an API Gateway method (Http verb + Resource path) to the list of denied
-        methods for the policy"""
-        self._addMethod("Deny", verb, resource, [])
-
-    def allowMethodWithConditions(self, verb, resource, conditions):
-        """Adds an API Gateway method (Http verb + Resource path) to the list of allowed
-        methods and includes a condition for the policy statement. More on AWS policy
-        conditions here: http://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements.html#Condition"""
-        self._addMethod("Allow", verb, resource, conditions)
-
-    def denyMethodWithConditions(self, verb, resource, conditions):
-        """Adds an API Gateway method (Http verb + Resource path) to the list of denied
-        methods and includes a condition for the policy statement. More on AWS policy
-        conditions here: http://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_elements.html#Condition"""
-        self._addMethod("Deny", verb, resource, conditions)
-
-    def build(self):
-        """Generates the policy document based on the internal lists of allowed and denied
-        conditions. This will generate a policy with two main statements for the effect:
-        one statement for Allow and one statement for Deny.
-        Methods that includes conditions will have their own statement in the policy."""
-        if ((self.allowMethods is None or len(self.allowMethods) == 0) and
-                (self.denyMethods is None or len(self.denyMethods) == 0)):
-            raise NameError("No statements defined for the policy")
-
-        policy = {
-            'principalId': self.principalId,
-            'policyDocument': {
-                'Version': self.version,
-                'Statement': []
-            }
-        }
-
-        policy['policyDocument']['Statement'].extend(
-            self._getStatementForEffect("Allow", self.allowMethods))
-        policy['policyDocument']['Statement'].extend(
-            self._getStatementForEffect("Deny", self.denyMethods))
-
-        return policy
-
-def validateJWT(event):
-
-    input_details = event
-
-    token = input_details['jwtToken']
-    idp_details = input_details['idpDetails']
-    user_pool_id = idp_details['details']['userPoolId']
-    app_client_id = idp_details['details']['appClientId']
-
-    keys_url = 'https://cognito-idp.{}.amazonaws.com/{}/.well-known/jwks.json'.format(
-        region, user_pool_id)
-    with urllib.request.urlopen(keys_url) as f:
-        response = f.read()
-    keys = json.loads(response.decode('utf-8'))['keys']
-
-    response = __validateCognitoJWT(token, app_client_id, keys)
-
-    return response
-
-def __validateCognitoJWT(token, app_client_id, keys):
-    # get the kid from the headers prior to verification
     try:
-        headers = jwt.get_unverified_header(token)
-    except jwt.PyJWTError:
-        logger.info('Unable to parse token headers')
-        return False
-    kid = headers['kid']
-    # search for the kid in the downloaded public keys
-    key_index = -1
-    for i in range(len(keys)):
-        if kid == keys[i]['kid']:
-            key_index = i
-            break
-    if key_index == -1:
-        logger.info('Public key not found in jwks.json')
-        return False
-    # construct the public key from the matching JWK
-    public_key = RSAAlgorithm.from_jwk(json.dumps(keys[key_index]))
-    # verify the signature, expiration, and audience in a single decode call
-    try:
-        claims = jwt.decode(
-            token,
-            public_key,
-            algorithms=['RS256'],
-            audience=app_client_id,
-        )
-    except jwt.ExpiredSignatureError:
-        logger.info('Token is expired')
-        return False
-    except jwt.InvalidAudienceError:
-        logger.info('Token was not issued for this audience')
-        return False
-    except jwt.InvalidSignatureError:
-        logger.info('Signature verification failed')
-        return False
-    except jwt.PyJWTError:
-        logger.info('Token validation failed')
-        return False
-    logger.info('Signature successfully verified')
-    # now we can use the claims
-    logger.info(claims)
+        claims = validate_jwt(parts[1])
+    except Exception as error:
+        logger.warning('Token validation failed: %s', type(error).__name__)
+        raise Exception('Unauthorized')
+
+    groups = claims.get('cognito:groups', [])
+    if not isinstance(groups, list):
+        groups = []
+
+    principal_id = claims.get('sub')
+    user_name = claims.get('cognito:username') or claims.get('username') or principal_id
+    if REQUIRED_GROUP not in groups:
+        return deny_all(principal_id, resource, 'missing required administrator group')
+
+    return allow_stage(principal_id, resource, user_name, groups)
+
+
+def validate_jwt(token):
+    signing_key = get_jwks_client().get_signing_key_from_jwt(token)
+    claims = jwt.decode(
+        token,
+        signing_key.key,
+        algorithms=['RS256'],
+        audience=APP_CLIENT_ID,
+        issuer=ISSUER,
+        options={
+            'require': ['exp', 'iat', 'iss', 'sub', 'aud', 'token_use'],
+        },
+    )
+    if claims.get('token_use') != 'id':
+        raise jwt.InvalidTokenError('Expected an ID token')
     return claims

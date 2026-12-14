@@ -42,21 +42,42 @@ export class CellProvisioningSystem extends Stack {
     });
 
     // Create an ECR repository
+    // Scopes shared by the CodeBuild projects that build images and deploy
+    // cells and tenants. They deploy through this account's CDK bootstrap roles
+    // and only touch Cell-* stacks, the image version parameter and the
+    // product-service repository.
+    const cdkBootstrapRoleArns = [
+      `arn:${this.partition}:iam::${this.account}:role/cdk-readOnlyRole`,
+      `arn:${this.partition}:iam::${this.account}:role/cdk-hnb659fds-deploy-role-${this.account}-${this.region}`,
+      `arn:${this.partition}:iam::${this.account}:role/cdk-hnb659fds-file-publishing-role-${this.account}-${this.region}`,
+      `arn:${this.partition}:iam::${this.account}:role/cdk-hnb659fds-image-publishing-role-${this.account}-${this.region}`,
+      `arn:${this.partition}:iam::${this.account}:role/cdk-hnb659fds-lookup-role-${this.account}-${this.region}`,
+    ];
+    const cellStackArns = [
+      `arn:${this.partition}:cloudformation:${this.region}:${this.account}:stack/Cell-*/*`,
+      `arn:${this.partition}:cloudformation:${this.region}:${this.account}:stack/CDKToolkit/*`,
+    ];
+    const cellStackActions = [
+      'cloudformation:CreateStack', 'cloudformation:DescribeStacks', 'cloudformation:UpdateStack',
+      'cloudformation:DeleteStack', 'cloudformation:ExecuteChangeSet', 'cloudformation:DescribeChangeSet',
+      'cloudformation:CreateChangeSet', 'cloudformation:DeleteChangeSet', 'cloudformation:GetTemplate',
+      'cloudformation:GetTemplateSummary', 'cloudformation:DescribeStackEvents',
+    ];
+    const ssmParameterArns = [
+      `arn:${this.partition}:ssm:${this.region}:${this.account}:parameter/saas/*`,
+      `arn:${this.partition}:ssm:${this.region}:${this.account}:parameter/cdk-bootstrap/*`,
+    ];
+
+    // No repository policy: every consumer is in this account and is granted
+    // access through its own IAM role (the CodeBuild projects below, and the
+    // ECS task execution roles in each cell). A resource policy is only needed
+    // for cross-account pulls, and then it should name those accounts.
     const repository = new ecr.Repository(this, `ProductServiceRepo`, {
       repositoryName: `product-service`,
       removalPolicy: RemovalPolicy.DESTROY,
-      emptyOnDelete: true
+      emptyOnDelete: true,
+      imageScanOnPush: true,
     });
-
-    // Define the repository policy
-    const repositoryPolicyStatement = new iam.PolicyStatement({
-      actions: ['ecr:*'],
-      effect: iam.Effect.ALLOW,
-      principals: [new iam.ArnPrincipal("*")] // This allows all AWS principals to perform actions
-    });
-
-    // Add the policy to the repository
-    repository.addToResourcePolicy(repositoryPolicyStatement);
 
     // Create a new KMS key
     const codeBuildCmk = new Key(this, 'CodeBuildEncryptionKey', {
@@ -111,35 +132,23 @@ export class CellProvisioningSystem extends Stack {
 
     // Grant CloudFormation permissions to the CodeBuild project
     productServiceProject.addToRolePolicy(new iam.PolicyStatement({
-        actions: [
-          'ssm:PutParameter',
-          'ecr:DescribeImages',
-          'ecr:DescribeRepositories',
-          'ecr:BatchGetImage',
-          'ecr:BatchCheckLayerAvailability',
-          'ecr:CompleteLayerUpload',
-          'ecr:GetDownloadUrlForLayer',
-          'ecr:InitiateLayerUpload',
-          'ecr:PutImage',
-          'ecr:GetAuthorizationToken',
-          'ecr:UploadLayerPart',
-          'sts:GetCallerIdentity'
-        ],
+        actions: ['ssm:PutParameter'],
+        resources: ssmParameterArns,
+    }));
+    productServiceProject.addToRolePolicy(new iam.PolicyStatement({
+        actions: ['ecr:GetAuthorizationToken', 'sts:GetCallerIdentity', 'cloudformation:ListStacks'],
         resources: ['*'],
     }));
 
     repository.grantPullPush(productServiceProject);
+    repository.grant(productServiceProject, 'ecr:DescribeImages', 'ecr:DescribeRepositories');
 
     productServiceProject.addToRolePolicy(new iam.PolicyStatement({
         actions: [
            'sts:AssumeRole',
            'iam:PassRole'
         ],
-        resources: [
-           'arn:aws:iam::*:role/cdk-readOnlyRole',
-           'arn:aws:iam::*:role/cdk-hnb659fds-deploy-role-*',
-           'arn:aws:iam::*:role/cdk-hnb659fds-file-publishing-*'
-        ],
+        resources: cdkBootstrapRoleArns,
     }));
 
     // ------- Cell Management -------- //
@@ -207,47 +216,27 @@ export class CellProvisioningSystem extends Stack {
 
     // Grant CloudFormation permissions to the CodeBuild project
     cellCodebuildProject.addToRolePolicy(new iam.PolicyStatement({
-        actions: [
-          'cloudformation:CreateStack',
-          'cloudformation:DescribeStacks',
-          'cloudformation:UpdateStack',
-          'cloudformation:DeleteStack',
-          'cloudformation:ListStacks',
-          'cloudformation:ExecuteChangeSet',
-          'cloudformation:DescribeChangeSet',
-          'cloudformation:CreateChangeSet',
-          'cloudformation:DeleteChangeSet',
-          'cloudformation:GetTemplate',
-          'cloudformation:GetTemplateSummary',
-          'ssm:GetParameter',
-          'ssm:PutParameter',
-          'ecr:DescribeImages',
-          'ecr:DescribeRepositories',
-          'ecr:BatchGetImage',
-          'ecr:BatchCheckLayerAvailability',
-          'ecr:CompleteLayerUpload',
-          'ecr:GetDownloadUrlForLayer',
-          'ecr:InitiateLayerUpload',
-          'ecr:PutImage',
-          'ecr:GetAuthorizationToken',
-          'ecr:UploadLayerPart',
-          'sts:GetCallerIdentity'
-        ],
+        actions: ['ssm:GetParameter', 'ssm:PutParameter'],
+        resources: ssmParameterArns,
+    }));
+    cellCodebuildProject.addToRolePolicy(new iam.PolicyStatement({
+        actions: cellStackActions,
+        resources: cellStackArns,
+    }));
+    cellCodebuildProject.addToRolePolicy(new iam.PolicyStatement({
+        actions: ['ecr:GetAuthorizationToken', 'sts:GetCallerIdentity', 'cloudformation:ListStacks'],
         resources: ['*'],
     }));
 
     repository.grantPullPush(cellCodebuildProject);
+    repository.grant(cellCodebuildProject, 'ecr:DescribeImages', 'ecr:DescribeRepositories');
 
     cellCodebuildProject.addToRolePolicy(new iam.PolicyStatement({
         actions: [
            'sts:AssumeRole',
            'iam:PassRole'
         ],
-        resources: [
-           'arn:aws:iam::*:role/cdk-readOnlyRole',
-           'arn:aws:iam::*:role/cdk-hnb659fds-deploy-role-*',
-           'arn:aws:iam::*:role/cdk-hnb659fds-file-publishing-*'
-        ],
+        resources: cdkBootstrapRoleArns,
     }));
 
     // Define success and failure states
@@ -380,21 +369,15 @@ export class CellProvisioningSystem extends Stack {
 
     // Grant CloudFormation permissions to the CodeBuild project
     tenantMgtCodeBuild.addToRolePolicy(new iam.PolicyStatement({
-        actions: [
-          'cloudformation:CreateStack',
-          'cloudformation:DescribeStacks',
-          'cloudformation:UpdateStack',
-          'cloudformation:DeleteStack',
-          'cloudformation:ListStacks',
-          'cloudformation:ExecuteChangeSet',
-          'cloudformation:DescribeChangeSet',
-          'cloudformation:CreateChangeSet',
-          'cloudformation:DeleteChangeSet',
-          'cloudformation:GetTemplate',
-          'cloudformation:GetTemplateSummary',
-          'ssm:GetParameter',
-          'ssm:PutParameter'
-        ],
+        actions: ['ssm:GetParameter', 'ssm:PutParameter'],
+        resources: ssmParameterArns,
+    }));
+    tenantMgtCodeBuild.addToRolePolicy(new iam.PolicyStatement({
+        actions: cellStackActions,
+        resources: cellStackArns,
+    }));
+    tenantMgtCodeBuild.addToRolePolicy(new iam.PolicyStatement({
+        actions: ['ecr:GetAuthorizationToken', 'sts:GetCallerIdentity', 'cloudformation:ListStacks'],
         resources: ['*'],
     }));
 
@@ -403,11 +386,7 @@ export class CellProvisioningSystem extends Stack {
            'sts:AssumeRole',
            'iam:PassRole'
         ],
-        resources: [
-           'arn:aws:iam::*:role/cdk-readOnlyRole',
-           'arn:aws:iam::*:role/cdk-hnb659fds-deploy-role-*',
-           'arn:aws:iam::*:role/cdk-hnb659fds-file-publishing-*'
-        ],
+        resources: cdkBootstrapRoleArns,
     }));
 
     // Lambda function that processes requests from API Gateway to create a new Cell

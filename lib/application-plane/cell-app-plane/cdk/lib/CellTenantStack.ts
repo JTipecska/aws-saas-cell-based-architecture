@@ -113,10 +113,9 @@ export class CellTenantStack extends cdk.Stack {
             assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com')
         });
 
-        //TODO: This should be limited to the secrets manager that is being provisioned for this tenant.
-        ecsTaskRole.addManagedPolicy(
-            iam.ManagedPolicy.fromAwsManagedPolicyName('AdministratorAccess')
-        );
+        // The product service reads only this tenant's database secret (granted
+        // below, after the secret is created). Image pull and log permissions
+        // are added by the repository grant and the awslogs driver.
 
         // Create an ECS task definition with the role
         const taskDefinition = new ecs.Ec2TaskDefinition(this, `TaskDef_${tenantId}`, {
@@ -207,6 +206,8 @@ export class CellTenantStack extends cdk.Stack {
                 },
             },
         );
+        // Tenant isolation: the task can read its own tenant's secret and no other.
+        tenantSecret.grantRead(ecsTaskRole);
         
         //import existing lambda function
         const lambdaFunctionName = cdk.Fn.importValue(`TenantRDSInitializerLambdaName-${props.cellId}`);

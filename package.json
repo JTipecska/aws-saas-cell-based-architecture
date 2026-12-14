@@ -11,10 +11,16 @@
     "build": "tsc",
     "watch": "tsc -w",
     "test": "jest",
-    "cdk": "cdk"
+    "test:python": "${PYTHON:-python3} -m unittest discover -s test -p '*_test.py' -v",
+    "cdk": "cdk",
+    "postinstall": "node scripts/patch-bundled-dependencies.js"
   },
   "jest": {
     "passWithNoTests": true,
+    "moduleFileExtensions": ["ts", "tsx", "js", "jsx", "json", "node"],
+    "transform": {
+      "^.+\\.tsx?$": ["ts-jest", { "tsconfig": "tsconfig.json" }]
+    },
     "testPathIgnorePatterns": [
       "/node_modules/",
       "/cdk.out/",
@@ -23,18 +29,28 @@
     ]
   },
   "devDependencies": {
-    "@types/jest": "^29.5.12",
+    "@types/jest": "^30.0.0",
     "@types/node": "^22.20.0",
-    "aws-cdk": "2.1128.0",
-    "jest": "^29.7.0",
-    "ts-jest": "^29.4.4",
+    "aws-cdk": "2.1149.0",
+    "esbuild": "^0.28.2",
+    "jest": "^30.5.2",
+    "nock": "^14.0.17",
+    "ts-jest": "^29.4.15",
     "ts-node": "^10.9.2",
     "typescript": "~5.9.3"
   },
+  "overrides": {
+    "glob": "^15.0.3",
+    "test-exclude": "^8.0.0",
+    "minimatch": "^11.0.12",
+    "aws-cdk-lib": {
+      "minimatch": "11.0.12"
+    }
+  },
   "dependencies": {
-    "@aws-cdk/aws-lambda-python-alpha": "2.260.0-alpha.0",
-    "aws-cdk-lib": "2.260.0",
-    "constructs": "^10.6.0",
-    "cdk-nag": "2.38.2"
+    "aws-cdk-lib": "2.278.0",
+    "aws-jwt-verify": "^5.2.1",
+    "cdk-nag": "3.1.0",
+    "constructs": "^10.6.0"
   }
 }

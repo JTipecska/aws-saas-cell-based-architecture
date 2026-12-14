@@ -191,66 +191,48 @@ export class AppPlaneStaggeredDeploymentsConstruct extends Construct {
         enforceSSL: true
       });
   
-      // Step function needs permissions to create resources
+      // The deployment state machine only orchestrates: it invokes the wave
+      // iterator, reads cell stacks and the aggregate alarm, starts the cell and
+      // tenant CodeBuild projects (which do the actual deployments with their own
+      // roles), and records progress in the cell management table. It gets no
+      // IAM, Lambda-management or API Gateway permissions.
+      const stack = cdk.Stack.of(this);
       const sfnPolicy = new iam.PolicyDocument({
         statements: [
           new iam.PolicyStatement({
-            actions: [
-              "s3:ListBucket",
-              "s3:GetObjectVersion"
-            ],
-            resources: [
-              artifactsBucket.bucketArn,
-              sourceCodeBucket.bucketArn,
-            ]
+            actions: ['lambda:InvokeFunction'],
+            resources: [lambdaFunctionIterator.functionArn, `${lambdaFunctionIterator.functionArn}:*`],
           }),
           new iam.PolicyStatement({
-            resources: [
-              `${artifactsBucket.bucketArn}/*`,
-              `${sourceCodeBucket.bucketArn}/*`,
-            ],
-            actions: [
-              "s3:*Object"
-            ],
+            actions: ['cloudformation:DescribeStacks'],
+            resources: [`arn:${stack.partition}:cloudformation:${stack.region}:${stack.account}:stack/Cell-*/*`],
           }),
           new iam.PolicyStatement({
-            resources: ["*"],
+            actions: ['cloudwatch:DescribeAlarms'],
+            resources: [`arn:${stack.partition}:cloudwatch:${stack.region}:${stack.account}:alarm:${aggregateHttp5xxAlarmName}`],
+          }),
+          new iam.PolicyStatement({
+            actions: ['codebuild:StartBuild', 'codebuild:StopBuild', 'codebuild:BatchGetBuilds', 'codebuild:BatchGetReports'],
+            resources: [props.cellCodeBuildProject.projectArn, props.tenantManagementCodeBuildProject.projectArn],
+          }),
+          // Managed rule that Step Functions uses for the codebuild:startBuild.sync pattern.
+          new iam.PolicyStatement({
+            actions: ['events:PutTargets', 'events:PutRule', 'events:DescribeRule'],
+            resources: [`arn:${stack.partition}:events:${stack.region}:${stack.account}:rule/StepFunctionsGetEventForCodeBuildStartBuildRule`],
+          }),
+          new iam.PolicyStatement({
+            actions: ['dynamodb:UpdateItem'],
+            resources: [props.cellManagementTable.tableArn],
+          }),
+          // Log delivery and X-Ray for the state machine's own logging and tracing.
+          // These actions do not support resource-level permissions.
+          new iam.PolicyStatement({
             actions: [
-              "logs:*",
-              "cloudformation:DescribeStacks",
-              "cloudformation:CreateStack",
-              "cloudformation:UpdateStack",
-              "cloudformation:CreateChangeSet",
-              "cloudwatch:PutMetricAlarm",
-              "cloudwatch:PutMetricAlarm",
-              "lambda:*",
-              "apigateway:*",
-              "dynamodb:*",
-              "iam:GetRole",
-              "iam:UpdateRole",
-              "iam:DeleteRole",
-              "iam:CreateRole",
-              "iam:ListRoles",
-              "iam:PassRole",
-              "iam:GetPolicy",
-              "iam:PassRole",
-              "iam:UpdatePolicy",
-              "iam:DetachRolePolicy",
-              "iam:AttachRolePolicy",
-              "iam:DeleteRolePolicy",
-              "iam:DeletePolicy",
-              "iam:PutRolePolicy",
-              "iam:GetRolePolicy",
-              "codedeploy:*",
-              "codebuild:StartBuild",
-              "codebuild:BatchGetBuilds",
-              "codebuild:BatchGetReports",
-              "sqs:sendmessage",
-              "events:PutTargets",
-              "events:PutRule",
-              "events:DescribeRule",
-              "cloudwatch:DescribeAlarms"
+              'logs:CreateLogDelivery', 'logs:GetLogDelivery', 'logs:UpdateLogDelivery', 'logs:DeleteLogDelivery',
+              'logs:ListLogDeliveries', 'logs:PutResourcePolicy', 'logs:DescribeResourcePolicies', 'logs:DescribeLogGroups',
+              'xray:PutTraceSegments', 'xray:PutTelemetryRecords', 'xray:GetSamplingRules', 'xray:GetSamplingTargets',
             ],
+            resources: ['*'],
           }),
         ],
       });

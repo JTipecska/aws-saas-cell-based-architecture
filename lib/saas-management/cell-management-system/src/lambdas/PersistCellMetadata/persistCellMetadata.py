@@ -16,7 +16,7 @@ logger.setLevel(logging.INFO)
 def handler(event, context):
      
     # Log the entire event
-    logger.info('Received event: %s', event)
+    logger.info('Received event %s', event.get('source') or event.get('detail-type'))
 
     source = event.get("source")
 
@@ -24,9 +24,9 @@ def handler(event, context):
     detail = event.get('detail')
     if source == "cellManagement.cellCreated":
         try:
-            logger.info('details received: %s', json.dumps(detail))
+            logger.debug('details received: %s', json.dumps(detail))
             logger.info('CELL_ID: %s', detail.get("CELL_ID"))
-            logger.info('STACK_OUTPUTS: %s', detail.get("STACK_OUTPUTS"))
+            logger.debug('STACK_OUTPUTS: %s', detail.get("STACK_OUTPUTS"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             logger.error('Invalid JSON or encoding in request body')
             return {
@@ -35,7 +35,7 @@ def handler(event, context):
             }
     elif source == "cellManagement.cellCreationError":
         try:
-            logger.info('error details received: %s', json.dumps(detail))
+            logger.debug('error details received: %s', json.dumps(detail))
             logger.info('CELL_ID: %s', detail.get("CELL_ID"))
         except (json.JSONDecodeError, UnicodeDecodeError):
             logger.error('Invalid JSON or encoding in request body')
@@ -64,13 +64,16 @@ def handler(event, context):
             Key={
                 'PK': detail.get("CELL_ID")
             },
-            UpdateExpression="set current_status = :cs, cell_url = :cu, cell_max_capacity = :cmc, cf_stack = :cfs, cf_metadata = :cm",
+            UpdateExpression="set current_status = :cs, cell_url = :cu, cell_max_capacity = :cmc, cf_stack = :cfs, cf_metadata = :cm, cell_user_pool_id = :cup, cell_app_client_id = :cac, cell_region = :cr",
             ExpressionAttributeValues={
                 ':cs': 'available',
                 ':cu': cell_url,
                 ':cmc': max_tenants_supported,
                 ':cfs': stack_name,
-                ':cm': json.dumps(cloudformation_outputs)
+                ':cm': json.dumps(cloudformation_outputs),
+                ':cup': cloudformation_outputs.get("CellUserPoolId"),
+                ':cac': cloudformation_outputs.get("CellAppClientId"),
+                ':cr': os.environ.get('AWS_REGION')
             },
             ReturnValues="UPDATED_NEW"
         )

@@ -1,2 +1,2 @@
-boto3
-simplejson
+boto3==1.43.34
+simplejson==4.3.0
