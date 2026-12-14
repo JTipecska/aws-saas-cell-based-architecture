@@ -180,6 +180,7 @@ first.
 
 ```bash
 npm test                                  # Jest: router functions and stack assertions
+python3.13 -m pip install -r test/requirements.txt
 PYTHON=python3.13 npm run test:python     # Python: authorizer and tenant routing Lambdas
 ```
 
