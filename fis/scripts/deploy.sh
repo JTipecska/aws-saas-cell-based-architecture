@@ -27,7 +27,7 @@ fi
 
 npx cdk deploy --app "npx ts-node --prefer-ts-exts fis/bin/fis.ts" \
   "${CONTEXT[@]}" \
-  --require-approval broadening \
+  --require-approval "${REQUIRE_APPROVAL:-broadening}" \
   --outputs-file fis/fis-outputs.json \
   FisExperiments
 

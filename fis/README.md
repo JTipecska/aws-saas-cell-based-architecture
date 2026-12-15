@@ -97,6 +97,33 @@ capacity and the writer endpoint move, then a return to `200`. The task-stop
 experiment should have no impact once the cell runs two tasks. The AZ impairment
 should keep serving from the healthy AZ.
 
+## Reference run results
+
+The following results were measured on 2026-12-15 in a sandbox account
+(us-east-1) with a cell running two product tasks, two ECS container instances
+and an Aurora reader. Traffic was one `GET /product/` request per second through
+the cell router.
+
+| Scenario | Observed impact | Recovery |
+|---|---|---|
+| `ecs-task-stop` | No failed requests | ECS started a replacement task; two tasks were running again |
+| `ec2-terminate` | One `502` and one timeout | The Auto Scaling group replaced the instance; two instances and two tasks were running again within about a minute |
+| `az-impairment` | 10 request timeouts over about 90 seconds | All requests returned `200` after FIS restored the network ACL |
+| `aurora-failover` | Three `500` responses over about five seconds | The writer endpoint moved to the reader and requests returned `200` |
+| CloudWatch Logs egress block | No failed requests | Log delivery only; the product path was unaffected |
+| Malformed, missing-Region and attacker-host routing records | `401` at the edge while the bad record was active | Restoring the original record returned the tenant to `200` |
+
+The AZ result is not zero-impact. The cell's request path has several hops
+(API Gateway VPC link, NLB, ALB and targets) that can cross AZs, so a network
+partition can interrupt in-flight requests even with two tasks. The cell
+recovers automatically when connectivity returns. To reduce the blast radius
+further, remove cross-AZ hops from the request path and place the API Gateway
+VPC link, load balancers and tasks in the same AZ set, or route traffic per AZ.
+
+The first AZ experiment failed before injecting a fault because the FIS role
+was missing `ec2:CreateTags`, `ec2:DescribeManagedPrefixLists` and
+`ec2:GetManagedPrefixListEntries`. Those permissions are now in the stack.
+
 ## Clean up
 
 Delete the experiment templates when you are done:
