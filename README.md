@@ -65,7 +65,7 @@ router on your own domain.
   stack deletion.
 - Request bodies and query parameters are validated by API Gateway. CORS is
   off unless you set the `corsAllowedOrigins` context to a list of exact
-  origins. Wildcards are rejected.
+  origins. Wildcards are rejected. The cell API uses the same rule.
 - Tenant activation checks the IDs and the cell's metadata. It never moves a
   tenant that is already routed to a different cell. To move a tenant,
   deactivate it, migrate its data, then activate it in the new cell.
@@ -78,6 +78,8 @@ router on your own domain.
 |---|---|
 | Cell router (CloudFront Function, Lambda@Edge, KeyValueStore) | Production-oriented. Fails closed on any missing or invalid input. |
 | Cell management API, authorizer and administrator identity | Production-oriented. |
+| Optional Control Tower account registration (`organizationAutomation`) | Production-oriented, off by default. Registers vended accounts; does not deploy cells or close accounts. See [Control Tower and AWS Organizations automation](docs/control-tower-organizations-automation.md). |
+| FIS resilience experiments (`fis/`) | Example test harness, not deployed with the application. See [fis/README.md](fis/README.md). |
 | Deployment scripts and account guard | Production-oriented for a single test or sandbox account. |
 | Cell application plane (ECS service, ALB/NLB, Aurora, product service) | **Sample.** Shows how a cell works. Not hardened. |
 | Tenant provisioning and the sample tenant users | **Sample.** |
@@ -86,8 +88,9 @@ router on your own domain.
 Known limitations of the sample application plane, to fix before you run
 anything like it in production:
 
-- Each cell uses two Availability Zones and a single Aurora writer. Use three
-  AZs and a Multi-AZ Aurora cluster, and test zonal failover.
+- Each cell uses two Availability Zones, a single Aurora writer and two
+  product tasks. The cell includes an Aurora reader for failover. For higher
+  availability, use three AZs and test zonal failover.
 - The load balancers inside the cell listen on HTTP. Use TLS end to end.
 - The tenant ECS task uses one role as both its task role and execution role.
   Split them so the application cannot use image-pull or logging permissions.

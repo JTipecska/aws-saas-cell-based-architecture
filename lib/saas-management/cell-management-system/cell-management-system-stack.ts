@@ -21,6 +21,7 @@ import { StringParameter } from 'aws-cdk-lib/aws-ssm';
 import { LogGroup, RetentionDays} from 'aws-cdk-lib/aws-logs';
 import { Construct } from 'constructs';
 import { IdentityProvider } from './identity-provider-construct';
+import { OrganizationCellAccountAutomation } from './organization-automation-construct';
 import { LambdaFunction  } from '../src/lambda-function-construct';
 import { KeyValueStore } from 'aws-cdk-lib/aws-cloudfront';
 import { CdkNagUtils } from './src/utils/cdk-nag-utils'
@@ -117,6 +118,42 @@ export class CellManagementSystem extends Stack {
       projectionType: ProjectionType.INCLUDE,
       nonKeyAttributes: ['tenant_name', 'current_status'],
     });
+
+    const rawOrganizationAutomation = this.node.tryGetContext('organizationAutomation');
+    let organizationAutomation: { enabled?: boolean; allowedOuIds?: string[] } | undefined;
+    if (typeof rawOrganizationAutomation === 'string') {
+      try {
+        organizationAutomation = JSON.parse(rawOrganizationAutomation);
+      } catch (error) {
+        throw new Error('organizationAutomation must be valid JSON');
+      }
+    } else {
+      organizationAutomation = rawOrganizationAutomation;
+    }
+    if (organizationAutomation !== undefined) {
+      if (typeof organizationAutomation !== 'object' || organizationAutomation === null) {
+        throw new Error('organizationAutomation must be an object');
+      }
+      if (organizationAutomation.enabled === true) {
+        const allowedOuIds = organizationAutomation.allowedOuIds;
+        if (
+          allowedOuIds !== undefined
+          && (
+            !Array.isArray(allowedOuIds)
+            || allowedOuIds.some((ouId) => typeof ouId !== 'string' || !/^ou-[a-z0-9]+-[a-z0-9]+$/.test(ouId))
+          )
+        ) {
+          throw new Error('organizationAutomation.allowedOuIds must be a list of OU IDs');
+        }
+        new OrganizationCellAccountAutomation(this, 'OrganizationCellAccountAutomation', {
+          cellManagementTable,
+          eventBusArn: props.eventBusArn,
+          allowedOuIds,
+        });
+      } else if (organizationAutomation.enabled !== false) {
+        throw new Error('organizationAutomation.enabled must be true or false');
+      }
+    }
 
     const restAPIAccessLogGroup = new LogGroup(this, 'APIGatewayAccessLogs', {
       removalPolicy: RemovalPolicy.RETAIN,

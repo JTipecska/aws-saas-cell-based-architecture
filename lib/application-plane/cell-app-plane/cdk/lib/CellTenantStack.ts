@@ -63,7 +63,8 @@ export class CellTenantStack extends cdk.Stack {
 
         // Common Tags for all Tenant Specific AWS Resources 
         const commonTags = {            
-            TenantId: tenantId
+            TenantId: tenantId,
+            CellId: props.cellId
         };
         
         Object.entries(commonTags).forEach(([key, value]) => {
@@ -154,6 +155,13 @@ export class CellTenantStack extends cdk.Stack {
         const service = new ecs.Ec2Service(this, 'Service', {
             cluster: cluster,
             taskDefinition: taskDefinition,
+            desiredCount: 2,
+            minHealthyPercent: 100,
+            maxHealthyPercent: 200,
+            healthCheckGracePeriod: cdk.Duration.seconds(60),
+            placementStrategies: [
+                ecs.PlacementStrategy.spreadAcross(ecs.BuiltInAttributes.AVAILABILITY_ZONE),
+            ],
             propagateTags: ecs.PropagatedTagSource.SERVICE,
             circuitBreaker: { enable: true, rollback: true }
         });
@@ -168,7 +176,7 @@ export class CellTenantStack extends cdk.Stack {
         const healthCheck = {
             interval: cdk.Duration.seconds(10),
             healthyThresholdCount: 2,
-            unhealthyThresholdCount: 10,
+            unhealthyThresholdCount: 3,
             path: '/health',
             timeout: cdk.Duration.seconds(5)
         };
@@ -178,6 +186,7 @@ export class CellTenantStack extends cdk.Stack {
             vpc: vpc,
             port: 80,
             targets: [service],
+            deregistrationDelay: cdk.Duration.seconds(30),
             healthCheck: healthCheck
         });
 

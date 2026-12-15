@@ -393,6 +393,7 @@ cdk.out
 # Runtime state written by the test scripts
 cell_id.txt
 tenant_id.txt
+fis/fis-outputs.json
 lib/application-plane/cell-app-plane/cdk/stack_outputs.json
 lib/application-plane/cell-app-plane/cdk/tenant_stack_outputs.json
 lib/application-plane/cell-app-plane.zip

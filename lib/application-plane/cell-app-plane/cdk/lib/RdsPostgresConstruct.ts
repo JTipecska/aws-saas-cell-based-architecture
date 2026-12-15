@@ -162,6 +162,15 @@ import {
         instanceIdentifierBase: props.dbName,
         writer: rds.ClusterInstance.provisioned('writer',
             { instanceType: instanceType }),
+        readers: [
+            // A reader in a second AZ gives the cell an automatic failover
+            // target. Without it, losing the writer's AZ takes the cell down
+            // until Aurora recreates the writer.
+            rds.ClusterInstance.provisioned('reader', {
+                instanceType: instanceType,
+                promotionTier: 1,
+            }),
+        ],
         vpc: vpc,    
         vpcSubnets: {
             subnets : isolated_subnets

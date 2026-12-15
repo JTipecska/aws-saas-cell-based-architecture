@@ -28,6 +28,7 @@
     "node_modules",
     "cdk.out",
     "Solution",
-    "Solution/**/*"
+    "Solution/**/*",
+    "fis"
   ]
 }

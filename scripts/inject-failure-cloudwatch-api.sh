@@ -194,7 +194,7 @@ process_cell() {
 
     # Retrieve VPC ID that starts with the cell-id prefix
     vpc_id=$(aws ec2 describe-vpcs \
-        --filters "Name=tag:Name,Values=Cell-${cell_id}*" \
+        --filters "Name=tag:SaaSApplicationService,Values=CellAppPlane-${cell_id}" \
         --query "Vpcs[0].VpcId" \
         --output text)
 

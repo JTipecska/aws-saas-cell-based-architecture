@@ -138,8 +138,8 @@ export class CellStack extends Stack {
       instanceType: ecsInstanceType,
       machineImage: ecs.EcsOptimizedImage.amazonLinux2(),
       vpc: vpc,
-      minCapacity: 1,
-      maxCapacity: 2,
+      minCapacity: 2,
+      maxCapacity: 4,
       requireImdsv2: true,
       newInstancesProtectedFromScaleIn: false,
       role: ecsInstanceRole,
@@ -264,6 +264,18 @@ export class CellStack extends Stack {
       retention: RetentionDays.ONE_WEEK,
     });
 
+    const corsAllowedOrigins = this.node.tryGetContext('corsAllowedOrigins') as string[] | undefined;
+    if (corsAllowedOrigins !== undefined) {
+      if (
+        !Array.isArray(corsAllowedOrigins)
+        || corsAllowedOrigins.length === 0
+        || corsAllowedOrigins.some((origin) => typeof origin !== 'string'
+          || !/^https:\/\/[a-z0-9.-]+(:\d+)?$/i.test(origin))
+      ) {
+        throw new Error('corsAllowedOrigins must be a non-empty list of exact HTTPS origins (no wildcards)');
+      }
+    }
+
     const api = new RestApi(this, `CellApi-${props.cellId}`, {
       deployOptions: {
         stageName: 'prod',
@@ -279,8 +291,8 @@ export class CellStack extends Stack {
       endpointConfiguration: {
         types: [EndpointType.REGIONAL],
       },
-      defaultCorsPreflightOptions: {
-        allowOrigins: ['*'],
+      defaultCorsPreflightOptions: corsAllowedOrigins ? {
+        allowOrigins: corsAllowedOrigins,
         allowMethods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
         allowHeaders: [
           'Content-Type',
@@ -290,7 +302,7 @@ export class CellStack extends Stack {
           'X-Amz-Security-Token',
           'X-Amz-User-Agent',
         ],
-      },
+      } : undefined,
       defaultMethodOptions: {
         authorizationType: AuthorizationType.CUSTOM,
         authorizer: new TokenAuthorizer(this, `TenantAuthorizer-${props.cellId}`, {
@@ -359,6 +371,10 @@ export class CellStack extends Stack {
     new CfnOutput(this, `CellECSClusterName`, {
       value: cluster.clusterName,
       exportName: `CellECSClusterName-${props.cellId}`
+    });
+    new CfnOutput(this, `CellECSClusterArn`, {
+      value: cluster.clusterArn,
+      exportName: `CellECSClusterArn-${props.cellId}`
     });
     new CfnOutput(this, `CellAsgName`, {value: asg.autoScalingGroupName, exportName: `CellAsgName-${props.cellId}`});
     new CfnOutput(this, `CellALBArn`, {value: alb.loadBalancerArn, exportName: `CellALBArn-${props.cellId}`});

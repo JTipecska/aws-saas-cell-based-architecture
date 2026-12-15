@@ -18,6 +18,9 @@ import {
   OriginRequestHeaderBehavior,
   OriginRequestPolicy,
   OriginRequestQueryStringBehavior,
+  ResponseHeadersPolicy,
+  HeadersFrameOption,
+  HeadersReferrerPolicy,
   SecurityPolicyProtocol,
   AllowedMethods,
   KeyValueStore,
@@ -152,6 +155,26 @@ export class CommonCellRouter extends Stack {
       throw new Error('routerCertificateArn and routerDomainNames must be provided together');
     }
 
+    // API responses carry no renderable content, so lock down browser behavior
+    // at the edge for any client that loads a router URL directly.
+    const responseHeadersPolicy = new ResponseHeadersPolicy(this, 'CellRouterSecurityHeaders', {
+      securityHeadersBehavior: {
+        contentSecurityPolicy: {
+          contentSecurityPolicy: "default-src 'none'; frame-ancestors 'none'",
+          override: true,
+        },
+        contentTypeOptions: { override: true },
+        frameOptions: { frameOption: HeadersFrameOption.DENY, override: true },
+        referrerPolicy: { referrerPolicy: HeadersReferrerPolicy.NO_REFERRER, override: true },
+        strictTransportSecurity: {
+          accessControlMaxAge: Duration.days(365),
+          includeSubdomains: true,
+          preload: true,
+          override: true,
+        },
+      },
+    });
+
     const distribution = new Distribution(this, 'MyDistribution', {
       enableLogging: true,
       logBucket: logBucket,
@@ -167,6 +190,7 @@ export class CommonCellRouter extends Stack {
         origin: S3BucketOrigin.withOriginAccessControl(s3DefaultOriginBucket),
         cachePolicy,
         originRequestPolicy,
+        responseHeadersPolicy,
         functionAssociations: [
           {
             function: routerFunction,

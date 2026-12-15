@@ -22,7 +22,7 @@ if [ -z "$CELL_ID" ] ; then
 fi
 
 # Retrieve VPC ID that starts with the cell-id prefix
-vpc_id=$(aws ec2 describe-vpcs --filters "Name=tag:Name,Values=Cell-${CELL_ID}*" --query "Vpcs[0].VpcId" --output text)
+vpc_id=$(aws ec2 describe-vpcs --filters "Name=tag:SaaSApplicationService,Values=CellAppPlane-${CELL_ID}" --query "Vpcs[0].VpcId" --output text)
 
 if [ -z "$vpc_id" ] || [ "$vpc_id" == "None" ]; then
     echo -e "${RED}No VPC found with cell-id prefix '${CELL_ID}'${NC}"
@@ -42,21 +42,14 @@ fi
 echo -e "${YELLOW}Found NACL: $nacl_id${NC}"
 
 
-# Function to delete a deny rule
-delete_deny_rule() {
-    local rule_number=$1
-    
-    aws ec2 delete-network-acl-entry \
-        --network-acl-id $nacl_id \
-        --rule-number $rule_number\
-        --egress
-
-    echo -e "${GREEN}Deleted deny rules for rule number $rule_number${NC}"
-}
-
-
-# Delete deny rules
-delete_deny_rule 90
-delete_deny_rule 91
+# Delete the egress deny rules created by inject-failure-cloudwatch-api.sh.
+# The injector uses rule numbers 60-79 for logs.REGION.amazonaws.com and
+# 80-99 for logs.REGION.api.aws.
+for rule_number in $(seq 60 99); do
+  aws ec2 delete-network-acl-entry \
+    --network-acl-id "$nacl_id" \
+    --rule-number "$rule_number" \
+    --egress 2>/dev/null || true
+done
 
 echo -e "${GREEN}NACL rules rollback complete.${NC}"
