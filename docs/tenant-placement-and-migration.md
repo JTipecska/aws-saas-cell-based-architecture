@@ -129,6 +129,47 @@ The sample's Aurora cluster uses `RemovalPolicy.DESTROY` and
 retained, encrypted backups in a separate backup account, deletion protection,
 and a tested restore runbook. Without that, cell loss can mean data loss.
 
+## Verified migration run
+
+On 2026-12-15 this workflow was run in a sandbox account with two cells:
+`ow25xzp` (source) and `alyjumq` (target), using tenant `z7xnfa16b`.
+
+1. Seeded 25 products through the router in the source cell.
+2. Created the same tenant in the target cell by passing `TenantId` to
+   `AssignTenantToCell`. The target created its own database, role, user pool
+   user and cell-scoped secret.
+3. Copied `app.products` with `pg_dump --data-only --column-inserts` from the
+   source and loaded it into the target with `psql`. Verified all 25 products
+   through the target cell's API.
+4. Wrote one more product to the source, repeated the copy, and verified the
+   target had all 26. The late write appeared only after the final sync, which
+   is the expected RPO behavior for a copy-based migration.
+5. Deactivated the source routing record and activated the target cell. After
+   KVS propagation, a target-cell token returned all 26 products through the
+   router, including the late write.
+6. Stopped both source ECS instances and the source Aurora cluster. The target
+   returned `200` with all 26 products on repeated requests. After starting the
+   source resources again, the source cell also returned its 26 products on a
+   direct call.
+
+The test exposed two same-account collisions that had to be fixed before a
+tenant could exist in two cells:
+
+- Tenant secrets were named `<tenantId>Credentials`, which is unique per
+  account and Region. New cells use `<cellId>-<tenantId>Credentials`, and the
+  product service falls back to the legacy name for older cells.
+- Tenant stacks exported `EcsService-<tenantId>`, which is also account-wide.
+  New tenant stacks export `EcsService-<cellId>-<tenantId>`.
+
+The source token stopped working through the router after the switch because
+the routing record now names the target user pool. That is the expected
+fencing behavior: a token from the old cell is not accepted for the target.
+
+This was a planned migration with a final copy. It did not test recovery from
+a cell that was already destroyed before a copy existed. That case needs the
+backup and restore procedure above, and its RPO is the age of the last
+available backup.
+
 ## Assignment of users and secrets
 
 The router validates the tenant's ID token against the user pool in the routing

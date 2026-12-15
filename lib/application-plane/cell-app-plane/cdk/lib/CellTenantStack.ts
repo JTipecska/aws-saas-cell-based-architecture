@@ -378,6 +378,6 @@ export class CellTenantStack extends cdk.Stack {
         userToAdminsGroupAttachment.node.addDependency(adminCreateUser);
         userToAdminsGroupAttachment.node.addDependency(adminCreateGroup);
 
-        new cdk.CfnOutput(this, `ECSServiceName-${tenantId}`, { value: service.serviceName, exportName: `EcsService-${tenantId}` });
+        new cdk.CfnOutput(this, `ECSServiceName-${tenantId}`, { value: service.serviceName, exportName: `EcsService-${props.cellId}-${tenantId}` });
     }
 }
