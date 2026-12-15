@@ -332,6 +332,10 @@ export class CellManagementSystem extends Stack {
           TenantEmail: {
             type: JsonSchemaType.STRING,
           },
+          TenantId: {
+            type: JsonSchemaType.STRING,
+            pattern: '^[a-z0-9][a-z0-9-]{0,63}$',
+          },
         },
         required: ['TenantName','CellId', 'TenantTier', 'TenantEmail'],
       },

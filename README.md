@@ -79,6 +79,7 @@ router on your own domain.
 | Cell router (CloudFront Function, Lambda@Edge, KeyValueStore) | Production-oriented. Fails closed on any missing or invalid input. |
 | Cell management API, authorizer and administrator identity | Production-oriented. |
 | Optional Control Tower account registration (`organizationAutomation`) | Production-oriented, off by default. Registers vended accounts; does not deploy cells or close accounts. See [Control Tower and AWS Organizations automation](docs/control-tower-organizations-automation.md). |
+| Tenant placement and migration | Documented workflow, not an automated migration service. See [Tenant placement and migration](docs/tenant-placement-and-migration.md). |
 | FIS resilience experiments (`fis/`) | Example test harness, not deployed with the application. See [fis/README.md](fis/README.md). |
 | Deployment scripts and account guard | Production-oriented for a single test or sandbox account. |
 | Cell application plane (ECS service, ALB/NLB, Aurora, product service) | **Sample.** Shows how a cell works. Not hardened. |

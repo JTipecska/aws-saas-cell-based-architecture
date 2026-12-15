@@ -135,7 +135,8 @@ export class CellTenantStack extends cdk.Stack {
             memoryLimitMiB: memoryLimit,
             environment: {
                 AWS_ACCOUNT_ID: accountId,
-                AWS_REGION: region
+                AWS_REGION: region,
+                CELL_ID: props.cellId
             },
             logging: ecs.LogDriver.awsLogs({ 
                 streamPrefix: 'product', 
@@ -205,8 +206,10 @@ export class CellTenantStack extends cdk.Stack {
             this,
             props.tenantId + 'Credentials',
             {
-                secretName: props.tenantId + 'Credentials',
-                description: props.tenantId + 'Credentials',
+                // Cell-scoped so the same tenant can exist in a source and a
+                // target cell in one account during a migration.
+                secretName: `${props.cellId}-${props.tenantId}Credentials`,
+                description: `${props.cellId}-${props.tenantId}Credentials`,
                 generateSecretString: {
                 excludeCharacters: "\"@/\\ '",
                 generateStringKey: 'password',
@@ -217,6 +220,13 @@ export class CellTenantStack extends cdk.Stack {
         );
         // Tenant isolation: the task can read its own tenant's secret and no other.
         tenantSecret.grantRead(ecsTaskRole);
+        // Compatibility with cells created before secrets were cell-scoped.
+        ecsTaskRole.addToPolicy(new iam.PolicyStatement({
+            actions: ['secretsmanager:GetSecretValue'],
+            resources: [
+                `arn:${stack.partition}:secretsmanager:${stack.region}:${stack.account}:secret:${props.tenantId}Credentials-*`,
+            ],
+        }));
         
         //import existing lambda function
         const lambdaFunctionName = cdk.Fn.importValue(`TenantRDSInitializerLambdaName-${props.cellId}`);
@@ -226,7 +236,7 @@ export class CellTenantStack extends cdk.Stack {
         // Custom resource for tenant provisioning - create new database and tables
         const provisionPayload: string = JSON.stringify({
             tenantId: props.tenantId,
-            tenantSecretName: props.tenantId + 'Credentials',
+            tenantSecretName: `${props.cellId}-${props.tenantId}Credentials`,
             tenantState: 'PROVISION'
         })
         const provisionPayloadHashPrefix = createHash('md5').update(provisionPayload).digest('hex').substring(0, 6)
@@ -263,7 +273,7 @@ export class CellTenantStack extends cdk.Stack {
         // Custom resource for tenant de-provisioning - drop database and users
         const deprovisionPayload: string = JSON.stringify({
             tenantId: props.tenantId,
-            tenantSecretName: props.tenantId + 'Credentials',
+            tenantSecretName: `${props.cellId}-${props.tenantId}Credentials`,
             tenantState: 'DE-PROVISION'
         })
         const deprovisionPayloadHashPrefix = createHash('md5').update(deprovisionPayload).digest('hex').substring(0, 6)

@@ -33,8 +33,29 @@ def get_tenant_id(request):
     return tenant_id
 
 def get_tenant_secret(tenant_id):
-    response = secrets_manager.get_secret_value(SecretId=tenant_id+'Credentials')
-    
+    # New cells use cell-scoped secret names so a tenant can be migrated
+    # between cells in one account. Fall back to the legacy name so cells
+    # created before that change keep working.
+    names = []
+    cell_id = os.environ.get('CELL_ID')
+    if cell_id:
+        names.append(f'{cell_id}-{tenant_id}Credentials')
+    names.append(f'{tenant_id}Credentials')
+
+    last_error = None
+    for name in names:
+        try:
+            response = secrets_manager.get_secret_value(SecretId=name)
+            break
+        except ClientError as error:
+            if error.response.get('Error', {}).get('Code') not in (
+                'ResourceNotFoundException', 'AccessDeniedException'
+            ):
+                raise
+            last_error = error
+    else:
+        raise last_error
+
     secret_value = response['SecretString']
     #convert string to json
     secret_value = json.loads(secret_value)
@@ -43,7 +64,6 @@ def get_tenant_secret(tenant_id):
     host = secret_value["host"]
     port = secret_value["port"]
     username = secret_value["username"]
-    print(password, host, port)
     return password, host, port, username
 
 def tenant_connection(tenant_id):
@@ -78,7 +98,6 @@ def create_product():
         large_log = generate_large_log_entry()
         app.logger.info(f"Large log entry: {large_log}")
         
-        app.logger.info (request.headers)  
         app.logger.info ("This is a new deployment of the application")
         #tenant_id = request.headers.get('tenantId')
         tenant_id = get_tenant_id(request)
@@ -105,7 +124,6 @@ def create_product():
 def get_products():
     connection = None    
     try:
-        app.logger.info (request.headers)            
         #tenant_id = request.headers.get('tenantId')
         tenant_id = get_tenant_id(request)
         app.logger.info (tenant_id)

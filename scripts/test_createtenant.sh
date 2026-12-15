@@ -1,8 +1,8 @@
 #!/bin/bash
 set -euo pipefail
 
-if [[ $# -ne 4 ]]; then
-  echo "Usage: $0 <cellId> <tenantName> <tenantEmail> <tenantTier>" >&2
+if [[ $# -lt 4 || $# -gt 5 ]]; then
+  echo "Usage: $0 <cellId> <tenantName> <tenantEmail> <tenantTier> [tenantId]" >&2
   exit 1
 fi
 
@@ -10,6 +10,7 @@ CELL_ID=$1
 TENANT_NAME=$2
 TENANT_EMAIL=$3
 TENANT_TIER=$4
+REQUESTED_TENANT_ID=${5:-}
 
 source "$(dirname "$0")/lib/management-auth.sh"
 ID_TOKEN=$(get_management_id_token)
@@ -31,7 +32,9 @@ TENANT_ID=$(jq -n \
   --arg tenantName "$TENANT_NAME" \
   --arg tenantEmail "$TENANT_EMAIL" \
   --arg tenantTier "$TENANT_TIER" \
-  '{CellId: $cellId, TenantName: $tenantName, TenantEmail: $tenantEmail, TenantTier: $tenantTier}' \
+  --arg tenantId "$REQUESTED_TENANT_ID" \
+  '{CellId: $cellId, TenantName: $tenantName, TenantEmail: $tenantEmail, TenantTier: $tenantTier}
+    + (if $tenantId == "" then {} else {TenantId: $tenantId} end)' \
   | curl --fail-with-body -sS --request POST \
       --url "${CELL_MANAGEMENT_API_ENDPOINT}AssignTenantToCell" \
       --header "Authorization: Bearer ${ID_TOKEN}" \

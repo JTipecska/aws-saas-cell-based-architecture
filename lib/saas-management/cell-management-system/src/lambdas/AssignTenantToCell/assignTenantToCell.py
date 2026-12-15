@@ -55,9 +55,20 @@ def handler(event, context):
     cell_status = check_cell_status(cell_information)
     if cell_status.get('statusCode') == 200:
 
-        # Generate tenant ID
-        generated_tenant_id_prefix = random.SystemRandom().choice(string.ascii_lowercase)
-        generated_tenant_id = generated_tenant_id_prefix + "".join(random.SystemRandom().choice(string.ascii_lowercase + string.digits) for _ in range(8))
+        # Generate tenant ID. A caller migrating a tenant to another cell can
+        # supply the existing TenantId; new tenants get a generated one.
+        tenant_id = data.get('TenantId')
+        if tenant_id is None:
+            generated_tenant_id_prefix = random.SystemRandom().choice(string.ascii_lowercase)
+            tenant_id = generated_tenant_id_prefix + "".join(
+                random.SystemRandom().choice(string.ascii_lowercase + string.digits) for _ in range(8)
+            )
+        elif not isinstance(tenant_id, str) or re.fullmatch(r'[a-z0-9][a-z0-9-]{0,63}', tenant_id) is None:
+            return {
+                'statusCode': 400,
+                'body': json.dumps({'error': 'Invalid TenantId'})
+            }
+        generated_tenant_id = tenant_id
 
         # Get next available listener priority for this cell
         cell_management_table = os.environ.get('CELL_MANAGEMENT_TABLE')
