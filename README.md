@@ -46,7 +46,7 @@ Each tenant's routing record in KeyValueStore is a JSON object:
  "userPoolId": "us-east-1_AbCdEf123", "appClientId": "...", "region": "us-east-1"}
 ```
 
-Records written by older versions of this repository were plain URLs. Those
+KeyValueStore is updated only by activate and deactivate operations, not on the request path. Cell task roles have no KeyValueStore write permission. Records written by older versions of this repository were plain URLs. Those
 tenants get `401` until you activate them again with `scripts/test_activatetenant.sh`.
 
 Caching is disabled (TTL 0), and only `Content-Type`, `tenantid` and the
