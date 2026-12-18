@@ -124,15 +124,6 @@ export class CellStack extends Stack {
       ],
     });
 
-    // User data script to install and run a simple HTTP server and configure S3 bucket name
-    const userData = ec2.UserData.forLinux();
-    userData.addCommands(
-      'yum install -y httpd',
-      'echo \'Hello World\' > /var/www/html/index.html',
-      'systemctl start httpd',
-      'systemctl enable httpd'
-    );
-
     // Create an Auto Scaling Group with ECS-optimized AMI
     const asg = new autoscaling.AutoScalingGroup(this, `DefaultAutoScalingGroup-${props.cellId}`, {
       instanceType: ecsInstanceType,
@@ -142,8 +133,7 @@ export class CellStack extends Stack {
       maxCapacity: 4,
       requireImdsv2: true,
       newInstancesProtectedFromScaleIn: false,
-      role: ecsInstanceRole,
-      userData: userData
+      role: ecsInstanceRole
     });
 
     //create security group for auto scaling group asg
@@ -174,8 +164,12 @@ export class CellStack extends Stack {
 
     const listener = alb.addListener(`PrivateListener-${props.cellId}`, {
       port: 80,
-      open: true
+      open: false
     });
+    // The ALB is internal. Only the cell VPC (NLB nodes and API Gateway VPC
+    // link ENIs) may reach it; tenant containers cannot bypass the authorizer
+    // by calling the ALB directly with a forged tenant header.
+    alb.connections.allowFrom(ec2.Peer.ipv4(vpc.vpcCidrBlock), ec2.Port.tcp(80), 'Allow cell VPC to ALB');
 
     // Add ASG as a target to ALB with an HTTP health check
     const albTarget = listener.addTargets(`ASGTargetGroup-${props.cellId}`, {
@@ -287,6 +281,10 @@ export class CellStack extends Stack {
                     "responseLength":"$context.responseLength", "resourcePath":"$context.resourcePath", "cellId":"${props.cellId}"}`),
 
         loggingLevel: MethodLoggingLevel.INFO,
+        dataTraceEnabled: false,
+        metricsEnabled: true,
+        throttlingRateLimit: 100,
+        throttlingBurstLimit: 50,
       },
       endpointConfiguration: {
         types: [EndpointType.REGIONAL],

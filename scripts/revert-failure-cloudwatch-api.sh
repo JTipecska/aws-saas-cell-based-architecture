@@ -1,5 +1,7 @@
 #!/bin/bash
 
+source "$(dirname "$0")/lib/deployment-guard.sh"
+
 # Color definitions
 RED='\033[0;31m'
 GREEN='\033[0;32m'

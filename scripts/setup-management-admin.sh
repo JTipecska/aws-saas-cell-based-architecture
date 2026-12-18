@@ -71,6 +71,15 @@ else
     --permanent >/dev/null
 fi
 
+if [[ "${CONFIRM_ADMIN_GROUP:-false}" != "true" ]]; then
+  if [[ ! -t 0 && ! -r /dev/tty ]]; then
+    echo "Set CONFIRM_ADMIN_GROUP=true to add $CELL_ADMIN_USERNAME to cell-administrators" >&2
+    exit 1
+  fi
+  read -r -p "Add $CELL_ADMIN_USERNAME to cell-administrators? Type ADD to confirm: " GROUP_CONFIRM < /dev/tty
+  [[ "$GROUP_CONFIRM" == "ADD" ]] || { echo "Aborted"; exit 1; }
+fi
+
 aws cognito-idp admin-add-user-to-group \
   --user-pool-id "$USER_POOL_ID" \
   --username "$CELL_ADMIN_USERNAME" \

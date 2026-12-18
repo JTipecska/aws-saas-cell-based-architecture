@@ -1,45 +1,60 @@
-import boto3
+import json
+import logging
 import os
+import re
+
+import boto3
 import psycopg
 from psycopg import sql
 
+logger = logging.getLogger()
+logger.setLevel(logging.INFO)
+
 secrets_manager = boto3.client('secretsmanager')
+
+TENANT_ID_PATTERN = re.compile(r'^[a-z0-9][a-z0-9-]{0,63}$')
+CELL_ID = os.environ['CELL_ID']
+
 
 def handler(event, context):
     try:
-        creds_secret_name = os.getenv('DB_CRED_SECRET_NAME')                
+        creds_secret_name = os.getenv('DB_CRED_SECRET_NAME')
         tenant_state = event.get('tenantState')
-        tenant_id = event.get('tenantId') 
+        tenant_id = event.get('tenantId')
         tenant_secret_name = event.get('tenantSecretName')
-        print(tenant_secret_name)
-        
-        password, username, host, port = get_secret_value(creds_secret_name)
 
+        if not isinstance(tenant_id, str) or not TENANT_ID_PATTERN.match(tenant_id):
+            raise ValueError('Invalid tenantId')
+        if tenant_secret_name not in (
+            f'{CELL_ID}-{tenant_id}Credentials',
+            f'{tenant_id}Credentials',
+        ):
+            raise ValueError('tenantSecretName does not match the tenant')
+
+        password, username, host, port = get_secret_value(creds_secret_name)
         tenant_password, tenant_username, tenant_host, tenant_port = get_secret_value(tenant_secret_name)
-        print(tenant_password, tenant_username, tenant_host, tenant_port)
-        
+
         connection = psycopg.connect(dbname='postgres',
-                             host=host,
-                             port=port,
-                             user=username,
-                             password=password,
-                             autocommit=True)
-        
+                                     host=host,
+                                     port=port,
+                                     user=username,
+                                     password=password,
+                                     sslmode='require',
+                                     autocommit=True)
+
         if tenant_state == 'PROVISION':
-            # MAINTAINER REVIEW (Req 9.3): `tenant_id` is used as a database
-            # identifier. PostgreSQL does not allow bind parameters for
-            # identifiers, so it is composed via psycopg.sql.Identifier, which
-            # produces a correctly quoted/escaped identifier.
+            # Identifiers cannot be bound as driver parameters, so compose them
+            # with psycopg.sql.Identifier.
             query(connection, sql.SQL("CREATE DATABASE {0};").format(sql.Identifier(tenant_id)))
             connection.close()
 
             connection = psycopg.connect(dbname=tenant_id,
-                             host=host,
-                             port=port,
-                             user=username,
-                             password=password,
-                             autocommit=True)
-       
+                                         host=host,
+                                         port=port,
+                                         user=username,
+                                         password=password,
+                                         sslmode='require',
+                                         autocommit=True)
 
             with open(os.path.join(os.path.dirname(__file__), 'tenant-provisioning.sql'), 'r') as f:
                 sql_script = f.read()
@@ -47,9 +62,6 @@ def handler(event, context):
             run_provisioning_script(connection, sql_script, tenant_id, tenant_password)
             connection.close()
         elif tenant_state == 'DE-PROVISION':
-            # MAINTAINER REVIEW (Req 9.3): `tenant_id` is used as a database
-            # identifier and a role identifier. These are non-parameterizable
-            # positions, composed via psycopg.sql.Identifier for safe quoting.
             query(connection, sql.SQL("DROP DATABASE {0};").format(sql.Identifier(tenant_id)))
             query(connection, sql.SQL("DROP USER {0};").format(sql.Identifier(tenant_id)))
             connection.close()
@@ -58,22 +70,16 @@ def handler(event, context):
                 'status': 'ERROR',
                 'err': 'INVALID TENANT STATE',
                 'message': 'INVALID TENANT STATE'
-            }    
+            }
         return {
             'status': 'OK',
             'results': "tenant created"
         }
     except Exception as err:
-        # Do NOT swallow provisioning errors. Returning a normal response (even
-        # one tagged status "ERROR") makes the invoking Step Functions task
-        # SUCCEED, which previously allowed a FAILED tenant provisioning to be
-        # marked "available" — e.g. a CREATE ROLE failure went unnoticed. Log
-        # and re-raise so the Lambda invocation fails and the state machine
-        # surfaces the failure instead of reporting a false success.
-        print(
-            f"Tenant provisioning failed "
-            f"(tenantState={event.get('tenantState')}, "
-            f"tenantId={event.get('tenantId')}): {err}"
+        # Do not swallow provisioning failures: the state machine must see them.
+        logger.error(
+            'Tenant provisioning failed (tenantState=%s, tenantId=%s): %s',
+            event.get('tenantState'), event.get('tenantId'), err,
         )
         raise
 
@@ -131,7 +137,7 @@ def get_secret_value(secret_id):
     secret_value = response['SecretString']
 
     #convert string to json
-    secret_value = eval(secret_value)
+    secret_value = json.loads(secret_value)
     
     password = secret_value["password"]
     username = secret_value["username"]

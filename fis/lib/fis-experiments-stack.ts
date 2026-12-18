@@ -14,6 +14,7 @@ export interface FisExperimentsStackProps extends StackProps {
   cellId: string;
   tenantId: string;
   targetAz?: string;
+  targetGroupArn: string;
 }
 
 /**
@@ -44,11 +45,22 @@ export class FisExperimentsStack extends Stack {
 
     // FIS assumes this role to run the actions. Keep it in the test account.
     const fisRole = new iam.Role(this, 'FisRole', {
-      assumedBy: new iam.ServicePrincipal('fis.amazonaws.com'),
+      assumedBy: new iam.ServicePrincipal('fis.amazonaws.com', {
+        conditions: {
+          StringEquals: { 'aws:SourceAccount': Stack.of(this).account },
+        },
+      }),
       description: `Runs the example FIS experiments for cell ${props.cellId}`,
       inlinePolicies: {
         experiments: new iam.PolicyDocument({
           statements: [
+            new iam.PolicyStatement({
+              actions: ['ec2:TerminateInstances'],
+              resources: [`arn:${Stack.of(this).partition}:ec2:${Stack.of(this).region}:${Stack.of(this).account}:instance/*`],
+              conditions: {
+                StringEquals: { 'ec2:ResourceTag/SaaSApplicationService': cellTag },
+              },
+            }),
             new iam.PolicyStatement({
               actions: [
                 'ec2:DescribeInstances',
@@ -63,9 +75,6 @@ export class FisExperimentsStack extends Stack {
                 'ec2:DescribeManagedPrefixLists',
                 'ec2:GetManagedPrefixListEntries',
                 'ec2:ReplaceNetworkAclAssociation',
-                'ec2:TerminateInstances',
-                'ec2:StopInstances',
-                'ec2:StartInstances',
                 'ecs:DescribeTasks',
                 'ecs:ListTasks',
                 'ecs:StopTask',
@@ -84,6 +93,8 @@ export class FisExperimentsStack extends Stack {
     // 5xx responses. This is a guardrail, not a replacement for watching the test.
     const albArn = Fn.importValue(`CellALBArn-${props.cellId}`);
     const albFullName = Fn.select(1, Fn.split('loadbalancer/', albArn));
+    // The ApplicationELB TargetGroup dimension is the full "targetgroup/<name>/<id>" value.
+    const targetGroupFullName = Fn.join('', ['targetgroup/', Fn.select(1, Fn.split('targetgroup/', props.targetGroupArn))]);
     const stopAlarm = new cloudwatch.Alarm(this, 'ExperimentStopAlarm', {
       alarmDescription: `Stops FIS experiments for cell ${props.cellId} on sustained 5xx errors`,
       metric: new cloudwatch.Metric({
@@ -99,10 +110,30 @@ export class FisExperimentsStack extends Stack {
       treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
     });
 
+    const healthyHostAlarm = new cloudwatch.Alarm(this, 'ExperimentHealthyHostAlarm', {
+      alarmDescription: `Stops FIS experiments for cell ${props.cellId} when no target is healthy`,
+      metric: new cloudwatch.Metric({
+        namespace: 'AWS/ApplicationELB',
+        metricName: 'HealthyHostCount',
+        dimensionsMap: { LoadBalancer: albFullName, TargetGroup: targetGroupFullName },
+        statistic: 'Minimum',
+        period: Duration.minutes(1),
+      }),
+      threshold: 1,
+      comparisonOperator: cloudwatch.ComparisonOperator.LESS_THAN_THRESHOLD,
+      evaluationPeriods: 2,
+      datapointsToAlarm: 2,
+      treatMissingData: cloudwatch.TreatMissingData.BREACHING,
+    });
+
     const stopConditions = [
       {
         source: 'aws:cloudwatch:alarm',
         value: stopAlarm.alarmArn,
+      },
+      {
+        source: 'aws:cloudwatch:alarm',
+        value: healthyHostAlarm.alarmArn,
       },
     ];
     const experimentOptions = {

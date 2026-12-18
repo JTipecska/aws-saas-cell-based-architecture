@@ -62,12 +62,11 @@ import {
         // Database Security Group
         const dbsg = new ec2.SecurityGroup(this, 'DatabaseSecurityGroup', {
         vpc: vpc,
-        allowAllOutbound: true,
+        allowAllOutbound: false,
         description: id + 'Database',
         securityGroupName: id + 'Database',
         });
-        dbsg.addIngressRule(dbsg, allAll, 'all from self');
-        dbsg.addEgressRule(ec2.Peer.ipv4('0.0.0.0/0'), allAll, 'all out');
+        dbsg.addIngressRule(dbsg, tcp5432, 'PostgreSQL from self');
 
         
         connectionPort = tcp5432;
@@ -86,7 +85,9 @@ import {
         version: rds.AuroraPostgresEngineVersion.VER_15_17,
         });
 
-        let auroraParameters: any = {};
+        let auroraParameters: any = {
+            'rds.force_ssl': '1',
+        };
         // aurora params
         const auroraParameterGroup = new rds.ParameterGroup(
             this,
@@ -143,6 +144,7 @@ import {
 
         dbsg.addIngressRule(tenantRDSInitializer.fnSg, connectionPort, connectionName);            
 
+        const retainData = this.node.tryGetContext('retainData') === true;
         const aurora_cluster = new rds.DatabaseCluster(this, 'AuroraDatabase', {
         engine: auroraEngine,
         credentials: auroraClusterCredentials,
@@ -153,8 +155,8 @@ import {
         parameterGroup: auroraParameterGroup,
         storageEncrypted: true,
         storageEncryptionKey: kmsKey,
-        deletionProtection: false,//setting this so that resource cleanup can be clean. Ideally should be true
-        removalPolicy: RemovalPolicy.DESTROY,//setting this so that resource cleanup can be clean. Ideally should be something different
+        deletionProtection: retainData,
+        removalPolicy: retainData ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY,
         copyTagsToSnapshot: true,
         cloudwatchLogsExports: cloudwatchLogsExports,
         cloudwatchLogsRetention: logs.RetentionDays.ONE_MONTH,
@@ -179,7 +181,7 @@ import {
         
         });
 
-        aurora_cluster.applyRemovalPolicy(RemovalPolicy.DESTROY);
+        aurora_cluster.applyRemovalPolicy(retainData ? RemovalPolicy.RETAIN : RemovalPolicy.DESTROY);
 
         Tags.of(aurora_cluster).add('Name', props.dbName!, {
             priority: 300,

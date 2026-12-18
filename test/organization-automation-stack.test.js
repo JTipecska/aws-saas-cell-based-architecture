@@ -58,6 +58,12 @@ describe('Control Tower account automation', () => {
     });
   });
 
+  test('requires an OU allowlist when enabled', () => {
+    expect(() => synthesize({
+      organizationAutomation: { enabled: true },
+    })).toThrow(/allowedOuIds/);
+  });
+
   test('rejects wildcard or malformed OU filters', () => {
     expect(() => synthesize({
       organizationAutomation: { enabled: true, allowedOuIds: ['*'] },

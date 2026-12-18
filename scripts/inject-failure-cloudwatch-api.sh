@@ -1,4 +1,7 @@
 #!/bin/bash
+set -o pipefail
+
+source "$(dirname "$0")/lib/deployment-guard.sh"
 
 # Color definitions
 RED='\033[0;31m'
@@ -112,7 +115,12 @@ add_deny_rules() {
     for cidr_block in "${cidr_blocks[@]}"; do
         # Skip empty entries
         [ -z "$cidr_block" ] && continue
-        
+
+        if (( sub_rule >= 20 )); then
+            echo -e "${RED}Too many CIDR blocks for $domain${NC}" >&2
+            return 1
+        fi
+
         local rule_number=$((base_rule_number + sub_rule))
         echo -e "${BLUE}Adding rule $rule_number for CIDR: $cidr_block${NC}"
         
@@ -126,7 +134,7 @@ add_deny_rules() {
 
         if [ $? -eq 0 ]; then
             echo -e "${GREEN}Added deny rule for $domain ($cidr_block)${NC}"
-            RULE_NUMBERS["${rule_number}"]="$rule_number"
+            RULE_NUMBERS["${cell_id}:${rule_number}"]=1
             ((sub_rule++))
         else
             echo -e "${RED}Failed to add deny rule for $domain ($cidr_block)${NC}"
@@ -140,10 +148,14 @@ revert_cell() {
 
     if [ -n "$nacl_id" ]; then
         echo -e "\n${YELLOW}Rolling back rules for Cell ${cell_id} on NACL ${nacl_id} ${NC}"
-        for base_rule_number in "${!DOMAINS[@]}"; do
-            domain="${DOMAINS[$base_rule_number]}"
-            domain="${domain/REGION/$REGION}"
-            delete_deny_rules "$nacl_id" "$base_rule_number" "$domain"
+        for key in "${!RULE_NUMBERS[@]}"; do
+            [[ "$key" == "${cell_id}:"* ]] || continue
+            local rule_number="${key#*:}"
+            aws ec2 delete-network-acl-entry \
+                --network-acl-id "$nacl_id" \
+                --rule-number "$rule_number" \
+                --egress >/dev/null 2>&1 || true
+            echo -e "${GREEN}Deleted deny rule $rule_number${NC}"
         done
     fi
 }
@@ -165,7 +177,12 @@ delete_deny_rules() {
     for cidr_block in "${cidr_blocks[@]}"; do
         # Skip empty entries
         [ -z "$cidr_block" ] && continue
-        
+
+        if (( sub_rule >= 20 )); then
+            echo -e "${RED}Too many CIDR blocks for $domain${NC}" >&2
+            return 1
+        fi
+
         local rule_number=$((base_rule_number + sub_rule))
         echo -e "${BLUE}Deleting rule $rule_number for CIDR: $cidr_block${NC}"
         
@@ -243,8 +260,8 @@ cleanup() {
     for cell_id in "${CELL_IDS[@]}"; do
         revert_cell "$cell_id"
     done
+    RULE_NUMBERS=()
     echo -e "\n${GREEN}Cleanup completed${NC}"
-    exit 0
 }
 
 # Function to display countdown timer
@@ -258,8 +275,9 @@ display_countdown() {
     printf "\n"
 }
 
-# Set up trap for cleanup on script interruption
-trap cleanup SIGINT SIGTERM
+# Set up trap for cleanup on script interruption or exit
+trap 'cleanup; exit 130' SIGINT SIGTERM
+trap cleanup EXIT
 
 process_cells
 

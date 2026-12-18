@@ -74,7 +74,7 @@ def handler(event, context):
         UpdateExpression=(
             'SET entityType = :entityType, accountId = :accountId, '
             'accountName = :accountName, organizationalUnitId = :ouId, '
-            'accountStatus = :status, lastEvent = :event, updatedAt = :now, '
+            'accountStatus = if_not_exists(accountStatus, :status), lastEvent = :event, updatedAt = :now, '
             'createdAt = if_not_exists(createdAt, :now)'
         ),
         ExpressionAttributeValues={
@@ -94,11 +94,13 @@ def handler(event, context):
         'organizationalUnitId': record['organizationalUnitId'],
         'status': 'AVAILABLE',
     }
-    events.put_events(Entries=[{
+    response = events.put_events(Entries=[{
         'Source': 'cellManagement.accountAutomation',
         'DetailType': 'CellAccountAvailable',
         'Detail': json.dumps(detail),
         'EventBusName': EVENT_BUS,
     }])
+    if response.get('FailedEntryCount', 0) > 0:
+        raise RuntimeError(f"Failed to publish CellAccountAvailable: {response.get('Entries')}")
     logger.info('Registered Control Tower account %s', record['accountId'])
     return {'status': 'registered', 'accountId': record['accountId']}

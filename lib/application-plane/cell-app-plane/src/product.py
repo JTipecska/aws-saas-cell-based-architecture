@@ -6,7 +6,10 @@ import psycopg
 from models.product_models import Product
 import json
 import logging
+import uuid
+
 import jwt
+from jwt import PyJWKClient
 import string
 import random
 
@@ -21,15 +24,59 @@ def generate_large_log_entry(size_mb=1):
 secrets_manager = boto3.client('secretsmanager', region_name=os.environ['AWS_REGION'])
 
 app = Flask(__name__)
-app.logger.setLevel(logging.DEBUG)
+app.logger.setLevel(logging.INFO)
+
+REGION = os.environ['AWS_REGION']
+USER_POOL_ID = os.environ['CELL_USER_POOL_ID']
+APP_CLIENT_ID = os.environ['CELL_APP_CLIENT_ID']
+ISSUER = f'https://cognito-idp.{REGION}.amazonaws.com/{USER_POOL_ID}'
+_jwks_client = None
+
+
+def get_jwks_client():
+    global _jwks_client
+    if _jwks_client is None:
+        _jwks_client = PyJWKClient(
+            f'{ISSUER}/.well-known/jwks.json',
+            cache_keys=True,
+            timeout=3,
+        )
+    return _jwks_client
+
+
+def verify_token(token):
+    signing_key = get_jwks_client().get_signing_key_from_jwt(token)
+    claims = jwt.decode(
+        token,
+        signing_key.key,
+        algorithms=['RS256'],
+        audience=APP_CLIENT_ID,
+        issuer=ISSUER,
+        options={'require': ['exp', 'iat', 'iss', 'sub', 'aud', 'token_use']},
+    )
+    if claims.get('token_use') != 'id':
+        raise jwt.InvalidTokenError('Expected an ID token')
+    return claims
+
 
 def get_tenant_id(request):
-    bearer_token = request.headers.get('Authorization')
-    if not bearer_token:
+    authorization = request.headers.get('Authorization', '')
+    parts = authorization.split(' ')
+    if len(parts) != 2 or parts[0] != 'Bearer' or not parts[1]:
         return None
-    token = bearer_token.split(" ")[1]
-    # get the tenant id from the token without verifying the signature
-    tenant_id = jwt.decode(token, options={"verify_signature": False})['custom:tenantId']
+    try:
+        claims = verify_token(parts[1])
+    except Exception as error:
+        app.logger.warning('Token validation failed: %s', type(error).__name__)
+        return None
+    tenant_id = claims.get('custom:tenantId')
+    if not isinstance(tenant_id, str):
+        return None
+    # API Gateway adds this header from the verified authorizer context.
+    # Requiring it prevents a direct VPC caller from choosing another tenant
+    # with a forged header.
+    if request.headers.get('tenantId') != tenant_id:
+        return None
     return tenant_id
 
 def get_tenant_secret(tenant_id):
@@ -68,13 +115,14 @@ def get_tenant_secret(tenant_id):
 
 def tenant_connection(tenant_id):
     password, host, port, username = get_tenant_secret(tenant_id)
-                                 
+
     connection = psycopg.connect(dbname=tenant_id,
                              host=host,
                              port=port,
                              user=username,
                              password=password,
-                             autocommit=True)                                 
+                             sslmode='require',
+                             autocommit=True)
     return connection
 
 @app.route('/')
@@ -94,63 +142,54 @@ def health_check():
 def create_product():
     connection = None
     try:
-        # Generate and log 1MB entry
-        large_log = generate_large_log_entry()
-        app.logger.info(f"Large log entry: {large_log}")
-        
-        app.logger.info ("This is a new deployment of the application")
-        #tenant_id = request.headers.get('tenantId')
+        if os.environ.get('SIMULATE_LOG_FAILURE') == 'true':
+            app.logger.info('Simulated log payload: %s', generate_large_log_entry())
+
         tenant_id = get_tenant_id(request)
-        app.logger.info(tenant_id)
         if not tenant_id:
-            return jsonify({"error": "tenantId header is required"}), 400
-        
-        connection = tenant_connection(tenant_id)    
+            return jsonify({"error": "Unauthorized"}), 401
+
+        connection = tenant_connection(tenant_id)
         product_info = request.get_json()
-        product = Product(**product_info, tenantId=tenant_id)        
+        product = Product(**product_info, tenantId=tenant_id)
         connection.execute("INSERT INTO app.products (product_id, product_name, product_description, product_price, tenant_id) VALUES (%s, %s, %s, %s, %s)", (product.productId, product.productName, product.productDescription, product.productPrice, product.tenantId))
-        
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
+
+    except Exception as error:
+        request_id = uuid.uuid4().hex
+        app.logger.error('create_product failed (request_id=%s): %s', request_id, error)
+        return jsonify({"error": "internal error", "requestId": request_id}), 500
     finally:
         if connection:
             connection.close()
-        
 
     return jsonify({"message": "product created"}), 200
 
 
 @app.route('/product', methods=['GET'])
 def get_products():
-    connection = None    
+    connection = None
     try:
-        #tenant_id = request.headers.get('tenantId')
         tenant_id = get_tenant_id(request)
-        app.logger.info (tenant_id)
-    
         if not tenant_id:
-            return jsonify({"error": "tenantId header is required"}), 400
-        
-        connection = tenant_connection(tenant_id)                
+            return jsonify({"error": "Unauthorized"}), 401
+
+        connection = tenant_connection(tenant_id)
         cur = connection.execute("SELECT product_id, product_name, product_description, product_price, tenant_id FROM app.products WHERE tenant_id = %s", (tenant_id,))
         results = cur.fetchall()
-        app.logger.info(results)
-        products=[]
+        products = []
         for record in results:
             product = Product(record[0], record[1], record[2], record[3], record[4])
             products.append(product.__dict__)
 
-        app.logger.info (products)
-                
         return jsonify(products), 200
 
-    except Exception as e:
-        return jsonify({"error while getting product": str(e)}), 500
+    except Exception as error:
+        request_id = uuid.uuid4().hex
+        app.logger.error('get_products failed (request_id=%s): %s', request_id, error)
+        return jsonify({"error": "internal error", "requestId": request_id}), 500
     finally:
         if connection:
             connection.close()
-    
-    return jsonify(product.__dict__), 200 
 
 if __name__ == "__main__":
     app.run("0.0.0.0", port=80, debug=False)

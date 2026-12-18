@@ -37,6 +37,9 @@ export class CellTenantStack extends cdk.Stack {
         if (!tenantId || !cell_size) {
             throw new Error('tenantId and cell_size context parameters are required');
         }
+        if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(tenantId)) {
+            throw new Error('tenantId must match ^[a-z0-9][a-z0-9-]{0,63}$');
+        }
 
         // Set the defaults for 'S'
         let cpuAllocated = 256;
@@ -81,6 +84,7 @@ export class CellTenantStack extends cdk.Stack {
         const rdsPort = cdk.Fn.importValue(`RDSClusterPort-${props.cellId}`);
         const userPoolId = cdk.Fn.importValue(`CellUserPoolId-${props.cellId}`);
         const appClientId = cdk.Fn.importValue(`CellAppClientId-${props.cellId}`);
+        const userPoolArn = `arn:${stack.partition}:cognito-idp:${stack.region}:${stack.account}:userpool/${userPoolId}`;
 
         // Import VPC using the VPC ID
         const vpc = ec2.Vpc.fromVpcAttributes(this, 'Vpc', {
@@ -110,17 +114,24 @@ export class CellTenantStack extends cdk.Stack {
         });
 
         // Create an IAM role for ECS Task Definition
+        const taskExecutionRole = new iam.Role(this, 'EcsTaskExecutionRole', {
+            assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com')
+        });
+        taskExecutionRole.addManagedPolicy(
+            iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AmazonECSTaskExecutionRolePolicy')
+        );
+
         const ecsTaskRole = new iam.Role(this, 'EcsTaskRole', {
             assumedBy: new iam.ServicePrincipal('ecs-tasks.amazonaws.com')
         });
 
         // The product service reads only this tenant's database secret (granted
-        // below, after the secret is created). Image pull and log permissions
-        // are added by the repository grant and the awslogs driver.
+        // below, after the secret is created). Image pull permissions belong to
+        // the execution role.
 
-        // Create an ECS task definition with the role
+        // Create an ECS task definition with separate execution and task roles
         const taskDefinition = new ecs.Ec2TaskDefinition(this, `TaskDef_${tenantId}`, {
-            executionRole: ecsTaskRole,
+            executionRole: taskExecutionRole,
             taskRole: ecsTaskRole
         });
 
@@ -136,18 +147,21 @@ export class CellTenantStack extends cdk.Stack {
             environment: {
                 AWS_ACCOUNT_ID: accountId,
                 AWS_REGION: region,
-                CELL_ID: props.cellId
+                CELL_ID: props.cellId,
+                CELL_USER_POOL_ID: userPoolId,
+                CELL_APP_CLIENT_ID: appClientId,
             },
-            logging: ecs.LogDriver.awsLogs({ 
-                streamPrefix: 'product', 
-                logRetention: 7,
-                mode: ecs.AwsLogDriverMode.BLOCKING 
+            logging: ecs.LogDriver.awsLogs({
+                streamPrefix: 'product',
+                logRetention: 30,
+                mode: ecs.AwsLogDriverMode.NON_BLOCKING,
+                maxBufferSize: cdk.Size.mebibytes(25),
             })
         });
 
         // Add port mapping to the container
         container.addPortMappings({
-            containerPort: 80,
+            containerPort: 8080,
             hostPort: 0,
             protocol: ecs.Protocol.TCP
         });
@@ -172,7 +186,7 @@ export class CellTenantStack extends cdk.Stack {
             repositoryArn: `arn:aws:ecr:${region}:${accountId}:repository/product-service`,
             repositoryName: `product-service`
         });
-        repository.grantPull(taskDefinition.taskRole);
+        repository.grantPull(taskDefinition.executionRole!);
 
         const healthCheck = {
             interval: cdk.Duration.seconds(10),
@@ -185,7 +199,7 @@ export class CellTenantStack extends cdk.Stack {
         // Create a Target Group for the ECS service
         const targetGroup = new elbv2.ApplicationTargetGroup(this, 'TargetGroup', {
             vpc: vpc,
-            port: 80,
+            port: 8080,
             targets: [service],
             deregistrationDelay: cdk.Duration.seconds(30),
             healthCheck: healthCheck
@@ -261,7 +275,7 @@ export class CellTenantStack extends cdk.Stack {
           })
         )
         const provisioningCustomResource = new AwsCustomResource(this, 'AwsProvisioningCustomResource', {
-          policy: AwsCustomResourcePolicy.fromSdkCalls({ resources: AwsCustomResourcePolicy.ANY_RESOURCE }),
+          policy: AwsCustomResourcePolicy.fromSdkCalls({ resources: [lambdaFunction.functionArn] }),
           onCreate: sdkProvisioningCall,
           timeout: cdk.Duration.minutes(10),
           role: provisioningCustomResourceFnRole
@@ -298,7 +312,7 @@ export class CellTenantStack extends cdk.Stack {
         })
         )
         const deprovisioningCustomResource = new AwsCustomResource(this, 'AwsDeProvisioningCustomResource', {
-        policy: AwsCustomResourcePolicy.fromSdkCalls({ resources: AwsCustomResourcePolicy.ANY_RESOURCE }),
+        policy: AwsCustomResourcePolicy.fromSdkCalls({ resources: [lambdaFunction.functionArn] }),
         onDelete: deprovisioningSdkCall,
         timeout: cdk.Duration.minutes(10),
         role: deprovisioningCustomResourceFnRole
@@ -340,8 +354,7 @@ export class CellTenantStack extends cdk.Stack {
                     Username: tenantAdminUsername,
                 },
             },
-            policy: AwsCustomResourcePolicy.fromSdkCalls({resources: AwsCustomResourcePolicy.ANY_RESOURCE}),
-            installLatestAwsSdk: true,
+            policy: AwsCustomResourcePolicy.fromSdkCalls({resources: [userPoolArn]}),
         });
 
         // Create a custom resource to create a new user group for the tenant 
@@ -365,8 +378,7 @@ export class CellTenantStack extends cdk.Stack {
                     UserPoolId: userPoolId,
                 },
             },
-            policy: AwsCustomResourcePolicy.fromSdkCalls({resources: AwsCustomResourcePolicy.ANY_RESOURCE}),
-            installLatestAwsSdk: true,
+            policy: AwsCustomResourcePolicy.fromSdkCalls({resources: [userPoolArn]}),
         });
 
         // attach tenant admin to group
@@ -379,5 +391,9 @@ export class CellTenantStack extends cdk.Stack {
         userToAdminsGroupAttachment.node.addDependency(adminCreateGroup);
 
         new cdk.CfnOutput(this, `ECSServiceName-${tenantId}`, { value: service.serviceName, exportName: `EcsService-${props.cellId}-${tenantId}` });
+        new cdk.CfnOutput(this, `TargetGroupArn-${tenantId}`, {
+            value: targetGroup.targetGroupArn,
+            exportName: `CellTargetGroupArn-${props.cellId}-${tenantId}`
+        });
     }
 }

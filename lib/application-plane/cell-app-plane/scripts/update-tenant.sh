@@ -30,6 +30,22 @@ else
 fi
 cd "$SCRIPT_DIR"
 
+TABLE=$(aws cloudformation list-stack-resources --stack-name CellManagementSystem \
+  --query "StackResourceSummaries[?ResourceType=='AWS::DynamoDB::Table'].PhysicalResourceId" --output text)
+CELL_SIZE=$(aws dynamodb get-item --table-name "$TABLE" \
+  --key "$(jq -cn --arg pk "$CELL_ID" '{PK: {S: $pk}}')" \
+  --query 'Item.cell_size.S' --output text)
+PRIORITY=$(aws dynamodb get-item --table-name "$TABLE" \
+  --key "$(jq -cn --arg pk "${CELL_ID}#${TENANT_ID}" '{PK: {S: $pk}}')" \
+  --query 'Item.tenant_listener_priority.S' --output text)
+IMAGE_VERSION=$(aws ssm get-parameter --name /saas/image-version --query 'Parameter.Value' --output text)
+for value in "$CELL_SIZE" "$PRIORITY" "$IMAGE_VERSION"; do
+  if [[ -z "$value" || "$value" == "None" ]]; then
+    echo "Could not read cell size, listener priority or image version" >&2
+    exit 1
+  fi
+done
+
 cd ../cdk
 echo "${PWD}"
 npx tsc
@@ -40,8 +56,11 @@ npx cdk synth --quiet
 # Run the CDK deploy command with the correct parameters
 npx cdk deploy "Cell-$CELL_ID-Tenant-$TENANT_ID"  --app "npx ts-node bin/app.ts" \
   -c cellId="$CELL_ID" \
+  -c cellSize="$CELL_SIZE" \
   -c tenantId="$TENANT_ID" \
   -c tenantEmail="$TENANT_EMAIL" \
+  -c tenantListenerPriorityBase="$PRIORITY" \
+  -c productImageVersion="$IMAGE_VERSION" \
   --no-staging \
   --require-approval "$REQUIRE_APPROVAL" \
   --concurrency 10 \

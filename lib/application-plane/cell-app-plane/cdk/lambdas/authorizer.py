@@ -17,15 +17,28 @@ region = os.environ['AWS_REGION']
 
 idp_details=json.loads(os.environ['IDP_DETAILS'])
 
+_jwks_cache = None
+
+
+def get_jwks_keys():
+    global _jwks_cache
+    if _jwks_cache is None:
+        keys_url = 'https://cognito-idp.{}.amazonaws.com/{}/.well-known/jwks.json'.format(
+            region, idp_details['details']['userPoolId'])
+        with urllib.request.urlopen(keys_url, timeout=3) as f:
+            _jwks_cache = json.loads(f.read().decode('utf-8'))['keys']
+    return _jwks_cache
+
+
 def handler(event, context):
     input_details={}
     input_details['idpDetails'] = idp_details
 
-    token = event['authorizationToken'].split(" ")
-    if (token[0] != 'Bearer'):
-        raise Exception(
-            'Authorization header should have a format Bearer <JWT> Token')
-    jwt_bearer_token = token[1]
+    token = event.get('authorizationToken', '')
+    parts = token.split(' ')
+    if len(parts) != 2 or parts[0] != 'Bearer' or not parts[1]:
+        raise Exception('Unauthorized')
+    jwt_bearer_token = parts[1]
     logger.info("Method ARN: " + event['methodArn'])
 
     input_details['jwtToken']=jwt_bearer_token
@@ -236,9 +249,7 @@ def validateJWT(event):
 
     keys_url = 'https://cognito-idp.{}.amazonaws.com/{}/.well-known/jwks.json'.format(
         region, user_pool_id)
-    with urllib.request.urlopen(keys_url) as f:
-        response = f.read()
-    keys = json.loads(response.decode('utf-8'))['keys']
+    keys = get_jwks_keys()
 
     response = __validateCognitoJWT(token, app_client_id, keys)
 

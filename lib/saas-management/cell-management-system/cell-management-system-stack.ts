@@ -137,13 +137,11 @@ export class CellManagementSystem extends Stack {
       if (organizationAutomation.enabled === true) {
         const allowedOuIds = organizationAutomation.allowedOuIds;
         if (
-          allowedOuIds !== undefined
-          && (
-            !Array.isArray(allowedOuIds)
-            || allowedOuIds.some((ouId) => typeof ouId !== 'string' || !/^ou-[a-z0-9]+-[a-z0-9]+$/.test(ouId))
-          )
+          !Array.isArray(allowedOuIds)
+          || allowedOuIds.length === 0
+          || allowedOuIds.some((ouId) => typeof ouId !== 'string' || !/^ou-[a-z0-9]+-[a-z0-9]+$/.test(ouId))
         ) {
-          throw new Error('organizationAutomation.allowedOuIds must be a list of OU IDs');
+          throw new Error('organizationAutomation.allowedOuIds must be a non-empty list of OU IDs');
         }
         new OrganizationCellAccountAutomation(this, 'OrganizationCellAccountAutomation', {
           cellManagementTable,
@@ -169,6 +167,8 @@ export class CellManagementSystem extends Stack {
         loggingLevel: MethodLoggingLevel.ERROR,
         dataTraceEnabled: false,
         metricsEnabled: true,
+        throttlingRateLimit: 100,
+        throttlingBurstLimit: 50,
         accessLogDestination: new LogGroupLogDestination(restAPIAccessLogGroup),
       },
       endpointConfiguration: {

@@ -7,14 +7,18 @@ WORKDIR /app
 # Copy the requirements file first to leverage Docker cache
 COPY /resources/requirements.txt /app/resources/requirements.txt
 
-# Install any required Python packages
-RUN pip install --no-cache-dir --trusted-host pypi.python.org -r /app/resources/requirements.txt
+# Install any required Python packages and create a non-root user
+RUN pip install --no-cache-dir -r /app/resources/requirements.txt \
+    && useradd --uid 10001 --create-home appuser \
+    && chown -R appuser:appuser /app
 
 # Copy the rest of the application code to the container
-COPY . /app
+COPY --chown=appuser:appuser . /app
 
-# Expose the port the app runs on (if applicable)
-EXPOSE 80
+USER 10001
 
-# Set the entrypoint for the container
-CMD ["python", "/app/product.py"]
+# The app listens on an unprivileged port
+EXPOSE 8080
+
+# Run a production WSGI server
+CMD ["gunicorn", "--bind", "0.0.0.0:8080", "--workers", "2", "--threads", "4", "--access-logfile", "/dev/null", "product:app"]

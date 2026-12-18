@@ -27,12 +27,20 @@ export class IdentityProvider extends Construct {
         },
       },
       passwordPolicy: {
-        minLength: 8,
+        minLength: 12,
         requireLowercase: true,
         requireUppercase: true,
         requireSymbols: true,
         requireDigits: true
       },
+      mfa: aws_cognito.Mfa.OPTIONAL,
+      mfaSecondFactor: {
+        otp: true,
+        sms: false,
+        email: false,
+      },
+      featurePlan: aws_cognito.FeaturePlan.PLUS,
+      standardThreatProtectionMode: aws_cognito.StandardThreatProtectionMode.FULL_FUNCTION,
       userPoolName: 'tenant-user-pool',
       customAttributes: {
         tenantId: new aws_cognito.StringAttribute({ mutable: false, minLen: 1, maxLen: 64 }),
@@ -47,7 +55,7 @@ export class IdentityProvider extends Construct {
       userPool: tenantUserPool,
       generateSecret: false,
       authFlows: {
-        userPassword: true,
+        userPassword: false,
         adminUserPassword: true,
         userSrp: true,
         custom: false,

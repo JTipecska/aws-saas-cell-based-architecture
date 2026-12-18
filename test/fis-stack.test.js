@@ -11,6 +11,7 @@ function synthesize() {
     cellId: 'cell1',
     tenantId: 'tenant1',
     targetAz: 'us-east-1a',
+    targetGroupArn: 'arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/cell-target/0123456789abcdef',
   });
   return Template.fromStack(stack);
 }
@@ -19,6 +20,7 @@ describe('FIS experiment examples', () => {
   const template = synthesize();
 
   test('creates four experiment templates', () => {
+    template.resourceCountIs('AWS::CloudWatch::Alarm', 2);
     template.resourceCountIs('AWS::FIS::ExperimentTemplate', 4);
   });
 

@@ -77,6 +77,7 @@ export class CellProvisioningSystem extends Stack {
       removalPolicy: RemovalPolicy.DESTROY,
       emptyOnDelete: true,
       imageScanOnPush: true,
+      imageTagMutability: ecr.TagMutability.IMMUTABLE,
     });
 
     // Create a new KMS key

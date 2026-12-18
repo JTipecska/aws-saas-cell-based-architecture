@@ -8,5 +8,6 @@ CREATE TABLE app.products (
 );
 CREATE USER <tenant_id> WITH PASSWORD '<tenant_pwd>';  
 GRANT CONNECT ON DATABASE <tenant_id> TO <tenant_id>;
+REVOKE CONNECT ON DATABASE <tenant_id> FROM PUBLIC;
 GRANT USAGE ON SCHEMA app TO <tenant_id>;
-GRANT ALL PRIVILEGES ON table app.products TO <tenant_id>;
+GRANT SELECT, INSERT, UPDATE, DELETE ON table app.products TO <tenant_id>;

@@ -4,6 +4,11 @@
 # Usage: bash fis/scripts/run-experiment.sh <ecs-task-stop|ec2-terminate|az-impairment|aurora-failover>
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$REPO_DIR/scripts/lib/deployment-guard.sh"
+export AWS_REGION="$CDK_DEFAULT_REGION"
+
 if [[ $# -ne 1 ]]; then
   echo "Usage: $0 <ecs-task-stop|ec2-terminate|az-impairment|aurora-failover>" >&2
   exit 1
@@ -17,7 +22,7 @@ case "$1" in
   *) echo "Unknown scenario: $1" >&2; exit 1 ;;
 esac
 
-export AWS_REGION="${AWS_REGION:-us-east-1}"
+export AWS_REGION="$CDK_DEFAULT_REGION"
 TEMPLATE_ID=$(aws cloudformation describe-stacks --stack-name FisExperiments \
   --query "Stacks[0].Outputs[?OutputKey=='$OUTPUT_KEY'].OutputValue | [0]" --output text)
 if [[ -z "$TEMPLATE_ID" || "$TEMPLATE_ID" == "None" ]]; then

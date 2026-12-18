@@ -1,7 +1,7 @@
 
 import * as ec2 from 'aws-cdk-lib/aws-ec2'
 import * as lambda from 'aws-cdk-lib/aws-lambda'
-import { RemovalPolicy, Duration, CfnOutput } from 'aws-cdk-lib'
+import { RemovalPolicy, Duration, CfnOutput, Stack } from 'aws-cdk-lib'
 import { Construct } from 'constructs'
 import { AwsCustomResource, AwsCustomResourcePolicy, AwsSdkCall, PhysicalResourceId } from 'aws-cdk-lib/custom-resources'
 import { LogGroup, RetentionDays } from "aws-cdk-lib/aws-logs";
@@ -47,7 +47,10 @@ export class TenantRDSInitializer extends Construct {
     lambdaRole.addManagedPolicy(iam.ManagedPolicy.fromAwsManagedPolicyName('service-role/AWSLambdaVPCAccessExecutionRole'));
     lambdaRole.addToPolicy(new iam.PolicyStatement({
       actions: ['secretsmanager:GetSecretValue'],
-      resources: ['*'],
+      resources: [
+        props.secretArn,
+        `arn:${Stack.of(this).partition}:secretsmanager:${Stack.of(this).region}:${Stack.of(this).account}:secret:${props.cellId}-*Credentials-*`,
+      ],
     }));    
 
     const lambdaFunction = new lambda_python.PythonFunction(this, `TenantRDSInitializer${id}`, {
@@ -62,7 +65,8 @@ export class TenantRDSInitializer extends Construct {
       }),
       securityGroups: [fnSg],
       environment: {
-        DB_CRED_SECRET_NAME: props.dbCredSecretName
+        DB_CRED_SECRET_NAME: props.dbCredSecretName,
+        CELL_ID: props.cellId,
       },
       role: lambdaRole,
       timeout: Duration.seconds(60)

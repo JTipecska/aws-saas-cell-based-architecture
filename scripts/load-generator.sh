@@ -1,4 +1,7 @@
 #!/bin/bash
+set -eo pipefail
+
+source "$(dirname "$0")/lib/deployment-guard.sh"
 
 # Default values
 DEFAULT_DURATION=60
@@ -104,18 +107,20 @@ prepare_login() {
     local user_pool_client_id=$(aws cloudformation describe-stacks --stack-name Cell-${cell_id} \
         --query "Stacks[0].Outputs[?OutputKey=='CellAppClientId'].OutputValue" | jq -r '.[0]')
     
-    # Set the password on Cognito
+    # Set a random password on Cognito for the load test
+    local password="Aa1!$(openssl rand -base64 18 | tr -d '\n/+=')"
     aws cognito-idp admin-set-user-password \
         --user-pool-id "${user_pool_id}" \
         --username "tenantadmin-${tenant_id}" \
-        --password "tenat@AdminPass1" \
+        --password "${password}" \
         --permanent
-    
+
     # Login and get token
-    local id_token=$(aws cognito-idp initiate-auth \
-        --auth-flow USER_PASSWORD_AUTH \
+    local id_token=$(aws cognito-idp admin-initiate-auth \
+        --user-pool-id "${user_pool_id}" \
         --client-id "${user_pool_client_id}" \
-        --auth-parameters "USERNAME=tenantadmin-${tenant_id},PASSWORD=tenat@AdminPass1" \
+        --auth-flow ADMIN_USER_PASSWORD_AUTH \
+        --auth-parameters "USERNAME=tenantadmin-${tenant_id},PASSWORD=${password}" \
         --query 'AuthenticationResult' | jq -r '.IdToken')
     
     echo -e "${id_token}"

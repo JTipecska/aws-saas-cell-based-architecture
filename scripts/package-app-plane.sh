@@ -25,7 +25,16 @@ fi
 echo -e "${YELLOW}Creating a .zip package of the cell application plane${NC}"
 (
   cd "$APP_PLANE_ARCHIVE_DIR/cell-app-plane"
-  zip -qr "../$APP_PLANE_ARCHIVE_FILENAME" . -x ".git/*" -x "**/node_modules/*" -x "**/cdk.out/*"
+  zip -qr "../$APP_PLANE_ARCHIVE_FILENAME" . \
+    -x ".git/*" \
+    -x "**/node_modules/*" \
+    -x "**/cdk.out/*" \
+    -x "**/__pycache__/*" \
+    -x "**/*.pyc" \
+    -x "**/stack_outputs.json" \
+    -x "**/tenant_stack_outputs.json" \
+    -x "**/.env" \
+    -x "**/.env.*"
 )
 
 BUCKET_NAME=$(aws cloudformation describe-stacks --stack-name Bridge \

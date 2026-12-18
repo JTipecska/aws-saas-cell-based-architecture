@@ -50,6 +50,7 @@ class AccountAutomationTest(unittest.TestCase):
         self.client_patcher = patch('boto3.client')
         resource = self.resource_patcher.start()
         self.events = self.client_patcher.start().return_value
+        self.events.put_events.return_value = {'FailedEntryCount': 0}
         self.table = MagicMock()
         resource.return_value.Table.return_value = self.table
         self.module = load_module()
@@ -85,6 +86,12 @@ class AccountAutomationTest(unittest.TestCase):
         self.assertEqual(response, {'status': 'ignored'})
         self.table.update_item.assert_not_called()
         self.events.put_events.assert_not_called()
+
+    def test_fails_when_the_event_cannot_be_published(self):
+        self.events.put_events.return_value = {'FailedEntryCount': 1, 'Entries': []}
+        with self.assertRaises(RuntimeError):
+            self.module.handler(
+                lifecycle_event('CreateManagedAccount', 'createManagedAccountStatus'), None)
 
     def test_ignores_accounts_outside_the_allowed_ou(self):
         response = self.module.handler(
