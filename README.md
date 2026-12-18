@@ -86,18 +86,37 @@ router on your own domain.
 | Tenant provisioning and the sample tenant users | **Sample.** |
 | Workshop lab solutions in `Solution/` | **Sample.** Drop-in answers for the labs. |
 
+Hardening applied to the sample application plane after the security review
+(details in [docs/security-review.md](docs/security-review.md)):
+
+- The product service verifies the Cognito ID token itself (signature,
+  issuer, audience, `token_use=id`) and requires the `tenantId` header to
+  equal the token's `custom:tenantId`. It does not rely on the API Gateway
+  authorizer alone.
+- The task role and the execution role are separate. The database
+  initializer can read only the cluster secret and `<cellId>-*Credentials`
+  secrets.
+- Connections to Aurora require TLS (`rds.force_ssl=1`, `sslmode=require`).
+  Tenant SQL grants are narrowed and `CONNECT` is revoked from `PUBLIC`.
+- The container runs Gunicorn as a non-root user on port 8080. ECR tags are
+  immutable.
+- The tenant user pool needs 12-character passwords, optional MFA and threat
+  protection, and does not allow `USER_PASSWORD_AUTH`.
+
 Known limitations of the sample application plane, to fix before you run
 anything like it in production:
 
 - Each cell uses two Availability Zones, a single Aurora writer and two
   product tasks. The cell includes an Aurora reader for failover. For higher
   availability, use three AZs and test zonal failover.
-- The load balancers inside the cell listen on HTTP. Use TLS end to end.
-- The tenant ECS task uses one role as both its task role and execution role.
-  Split them so the application cannot use image-pull or logging permissions.
-- The sample product service decodes the tenant ID from the token without
-  verifying it again, and relies on the cell's API Gateway authorizer for
-  verification.
+- The load balancers inside the cell listen on HTTP, inside the VPC. Use TLS
+  end to end.
+- The router has no AWS WAF web ACL. Add one with rate-based rules before
+  you expose it.
+- The Lambda@Edge origin check accepts any Regional API Gateway host in the
+  cell's Region. Pin it to the host recorded for the tenant's cell.
+- Some test scripts pass passwords as command-line arguments. Use them only
+  on a single-user workstation.
 
 ## Prerequisites
 
@@ -189,6 +208,9 @@ PYTHON=python3.13 npm run test:python     # Python: authorizer and tenant routin
 ```
 
 ## Security
+
+The results of the security review and the open items are in
+[docs/security-review.md](docs/security-review.md).
 
 See [CONTRIBUTING](CONTRIBUTING.md#security-issue-notifications) for more information.
 
