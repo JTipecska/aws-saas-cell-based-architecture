@@ -48,3 +48,4 @@ deployed to a test account and the product path returned `200` afterwards.
 
 - Jest: 44 tests. Python: 47 tests. `tsc` clean.
 - `npm audit`: 0 vulnerabilities. `pip-audit`: none.
+- On 2026-12-18, redeployed the FIS stack with the corrected target-group alarm dimension. Both alarms were OK. The `ecs-task-stop` and `ec2-terminate` experiments completed under the scoped FIS role, and both targets returned to healthy.
