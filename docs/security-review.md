@@ -43,6 +43,10 @@ deployed to a test account and the product path returned `200` afterwards.
 | No AWS WAF on the router. | No rate limiting at the edge. | Add a web ACL with rate-based and managed rules. |
 | `management-auth.sh` and some test scripts accept passwords as arguments. | Passwords can appear in shell history and process lists. | Read passwords from a prompt or a file descriptor. |
 | Cell load balancers use HTTP inside the VPC. | Traffic inside the VPC is not encrypted. | Terminate TLS with ACM certificates on the ALB. |
+| Aurora uses `sslmode=require`. | The connection is encrypted but does not verify the database certificate. | Use `verify-full` with the RDS CA bundle. |
+| The FIS role retains `ec2:ReplaceNetworkAclAssociation`, and its stop alarms do not include ELB 5xx or unhealthy-host metrics. | The role has an unused permission, and some outage modes may not trigger the stop alarm. | Remove the unused action. Add `HTTPCode_ELB_5XX_Count` and `UnHealthyHostCount` alarms. |
+| Aurora deletion protection and retention are off unless the `retainData` context is true. | Stack deletion can destroy the sample database. | Set `retainData=true` for any environment whose data must survive stack deletion. |
+| Legacy tenants use the unscoped `<tenantId>Credentials-*` secret name. | A cell role can read a legacy secret with the same tenant ID. | Migrate legacy tenants to `<cellId>-<tenantId>Credentials` and remove the compatibility permission. |
 
 ## Checks run
 
